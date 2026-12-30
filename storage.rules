@@ -7,11 +7,11 @@ rules_version = '2';
 //
 // IMPORTANT ARCHITECTURE NOTE:
 // These rules enforce room membership, author identity, MIME/size limits, and server-time unlock
-// checks via firestore.get() on direct Firebase Storage SDK/REST reads. However, Firebase Storage
-// download URLs produced by getDownloadURL() contain a long-lived bearer token that bypasses
-// Storage rules for anyone who obtains that URL. Firestore rules withhold those URLs until
-// unlockAtMs passes on the server clock. For strict zero-token file delivery across untrusted
-// URLs, migrate file serving to a signed-URL Cloud Function or private server proxy.
+// checks via firestore.get() on direct Firebase Storage SDK/REST reads. The LOVE DUEL client
+// never calls getDownloadURL() and never stores Firebase download tokens. All Our Secret photos,
+// covers, songs, and Open When images are served through the authenticated backend proxy
+// (/api/secret-media/*), which verifies Firebase ID token, room membership, and server unlockAtMs
+// before streaming bytes with Cache-Control: private, no-store.
 service firebase.storage {
   match /b/{bucket}/o {
     // Default deny everything

@@ -36,6 +36,16 @@ service cloud.firestore {
     function isBoundedStrList(arr, maxLen) {
       return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
     }
+    function hasNoStorageToken(url) {
+      return !(url is string) || !url.matches('.*firebasestorage\\.googleapis\\.com.*[?&]token=.*');
+    }
+    function isScopedStoragePath(storagePath, roomId, scopeSegment, parentId, mediaKind) {
+      return storagePath == '' || (
+        storagePath is string &&
+        !storagePath.matches('.*\\.\\..*') &&
+        storagePath.matches('^rooms/' + roomId + '/' + scopeSegment + '/' + parentId + '/' + mediaKind + '/[a-zA-Z0-9_.\\-]+$')
+      );
+    }
 
     // Validation Blueprints
     function isValidUser(data) {
@@ -486,6 +496,7 @@ service cloud.firestore {
           memberUid == request.auth.uid &&
           isValidMember(incoming()) &&
           incoming().uid == request.auth.uid &&
+          incoming().role == (request.auth.uid == get(/databases/$(database)/documents/rooms/$(roomId)).data.creatorId ? 'host' : 'partner') &&
           incoming().totalPoints == 0 &&
           incoming().wins == 0 &&
           incoming().level == 1 &&
@@ -498,11 +509,10 @@ service cloud.firestore {
           incoming().joinedAt == existing().joinedAt &&
           incoming().updatedAt == request.time &&
           incoming().totalPoints >= existing().totalPoints &&
-          incoming().totalPoints <= existing().totalPoints + 150 &&
+          incoming().totalPoints <= existing().totalPoints + 50 &&
           incoming().wins >= existing().wins &&
           incoming().wins <= existing().wins + 1 &&
-          incoming().level >= existing().level &&
-          incoming().level <= existing().level + 2 && (
+          incoming().level == math.floor(incoming().totalPoints / 100) + 1 && (
             (memberUid == request.auth.uid &&
               incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatar', 'online', 'typing', 'totalPoints', 'wins', 'level', 'updatedAt'])) ||
             (memberUid != request.auth.uid &&
@@ -537,11 +547,19 @@ service cloud.firestore {
           incoming().hostId == existing().hostId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          existing().status == 'active' &&
-          incoming().submittedUids.hasAll(existing().submittedUids) &&
-          request.auth.uid in incoming().submittedUids && (
-            // Branch A: Submitting own secret answer or host clue while still active
+          existing().status == 'active' && (
+            // Branch A: Submitting ONLY caller's own immutable answer (cannot add partner UID!)
             (incoming().status == 'active' &&
+              !(request.auth.uid in existing().submittedUids) &&
+              existsAfter(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)/private_answers/$(request.auth.uid)) &&
+              getAfter(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)/private_answers/$(request.auth.uid)).data.userId == request.auth.uid &&
+              ((existing().submittedUids.size() == 0 &&
+                incoming().submittedUids.size() == 1 &&
+                incoming().submittedUids[0] == request.auth.uid) ||
+               (existing().submittedUids.size() == 1 &&
+                incoming().submittedUids.size() == 2 &&
+                incoming().submittedUids.hasAll(existing().submittedUids) &&
+                request.auth.uid in incoming().submittedUids)) &&
               incoming().revealedP1Uid == '' &&
               incoming().revealedP1Answer == '' &&
               incoming().revealedP2Uid == '' &&
@@ -554,21 +572,37 @@ service cloud.firestore {
                   incoming().diff(existing()).affectedKeys().hasOnly(['clueText', 'drawingData', 'audioClue', 'submittedUids', 'updatedAt'])) ||
                 incoming().diff(existing()).affectedKeys().hasOnly(['submittedUids', 'updatedAt'])
               )) ||
-            // Branch B: Final simultaneous reveal strictly after BOTH players submitted
+            // Branch B: Final simultaneous reveal strictly after BOTH real private_answers docs exist
+            // Cross-checks revealed answers verbatim against immutable private_answers docs and enforces valid winnerUid & bounded points
             (incoming().status == 'revealed' &&
-              incoming().submittedUids.size() == 2 &&
-              incoming().p1RoundPoints <= 100 &&
-              incoming().p2RoundPoints <= 100 &&
+              existing().submittedUids.size() == 2 &&
+              incoming().submittedUids == existing().submittedUids &&
+              request.auth.uid in existing().submittedUids &&
+              incoming().revealedP1Uid != incoming().revealedP2Uid &&
+              incoming().revealedP1Uid in existing().submittedUids &&
+              incoming().revealedP2Uid in existing().submittedUids &&
               incoming().revealedP1Uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
               incoming().revealedP2Uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
+              exists(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)/private_answers/$(incoming().revealedP1Uid)) &&
+              exists(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)/private_answers/$(incoming().revealedP2Uid)) &&
+              incoming().revealedP1Answer == get(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)/private_answers/$(incoming().revealedP1Uid)).data.answer &&
+              incoming().revealedP2Answer == get(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)/private_answers/$(incoming().revealedP2Uid)).data.answer &&
+              incoming().p1RoundPoints in [5, 10, 15, 25] &&
+              incoming().p2RoundPoints in [5, 10, 15, 25] &&
+              incoming().winnerUid == (
+                incoming().p1RoundPoints > incoming().p2RoundPoints
+                  ? incoming().revealedP1Uid
+                  : (incoming().p2RoundPoints > incoming().p1RoundPoints ? incoming().revealedP2Uid : 'tie')
+              ) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'submittedUids', 'revealedP1Uid', 'revealedP1Answer', 'revealedP2Uid', 'revealedP2Answer', 'matchPercent', 'p1RoundPoints', 'p2RoundPoints', 'winnerUid', 'updatedAt']))
           );
 
-        // 2c. Secret Answers: IMMUTABLE once submitted; partner CANNOT read until BOTH players submitted
+        // 2c. Secret Answers: IMMUTABLE once submitted; partner CANNOT read until BOTH real answer docs exist & submittedUids.size() == 2
         match /private_answers/{userId} {
           allow get: if isValidId(userId) && isRoomMember(roomId) && (
             userId == request.auth.uid || (
               exists(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)/private_answers/$(request.auth.uid)) &&
+              exists(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)/private_answers/$(userId)) &&
               get(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)).data.submittedUids.size() == 2 &&
               request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)).data.submittedUids &&
               userId in get(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)).data.submittedUids
@@ -584,17 +618,22 @@ service cloud.firestore {
         }
       }
 
-      // 2d. Score History
+      // 2d. Score History (deterministic id == sessionId; MUST match post-transaction revealed game session!)
       match /scores/{scoreId} {
         allow get: if isValidId(scoreId) && isRoomMember(roomId);
         allow list: if isRoomMember(roomId);
         allow create: if isValidId(scoreId) && isRoomMember(roomId) &&
           isValidScore(incoming()) &&
           incoming().id == scoreId &&
-          incoming().p1Score <= 100 &&
-          incoming().p2Score <= 100 &&
-          incoming().p1Uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
-          incoming().p2Uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
+          existsAfter(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(scoreId)) &&
+          getAfter(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(scoreId)).data.status == 'revealed' &&
+          incoming().gameType == getAfter(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(scoreId)).data.gameType &&
+          incoming().p1Uid == getAfter(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(scoreId)).data.revealedP1Uid &&
+          incoming().p2Uid == getAfter(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(scoreId)).data.revealedP2Uid &&
+          incoming().p1Score == getAfter(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(scoreId)).data.p1RoundPoints &&
+          incoming().p2Score == getAfter(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(scoreId)).data.p2RoundPoints &&
+          incoming().matchPercent == getAfter(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(scoreId)).data.matchPercent &&
+          incoming().winnerUid == getAfter(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(scoreId)).data.winnerUid &&
           incoming().createdAt == request.time;
       }
 
@@ -663,7 +702,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time;
         allow update: if isValidId(worldDocId) && isRoomMember(roomId) &&
           isValidPrivateWorld(incoming()) &&
-          incoming().sharedPoints <= existing().sharedPoints + 300 &&
+          incoming().sharedPoints <= existing().sharedPoints + 50 &&
           incoming().streakDays <= existing().streakDays + 1 &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['homeUnlockedRooms', 'homeDecorTheme', 'homeFurnitureIds', 'islandUnlockedZones', 'sharedPoints', 'streakDays', 'lastSurpriseDay', 'relationshipStartDate', 'updatedAt']);
@@ -840,6 +879,7 @@ service cloud.firestore {
           isValidSecretBox(incoming()) &&
           incoming().id == boxId &&
           incoming().creatorId == request.auth.uid &&
+          hasNoStorageToken(incoming().coverUrl) &&
           incoming().opened == false &&
           incoming().deleteRequestedByUid == '' &&
           incoming().createdAt == request.time &&
@@ -858,10 +898,11 @@ service cloud.firestore {
               request.time.toMillis() >= existing().unlockAtMs &&
               incoming().opened == true &&
               incoming().diff(existing()).affectedKeys().hasOnly(['opened', 'updatedAt'])) ||
-            // Update cover / contributors / seal state before opening
+            // Update cover / contributors / seal state before opening (never expose Storage download tokens)
             (!existing().opened &&
               (existing().creatorId == request.auth.uid || existing().allowBothContribute) &&
               (incoming().isSealed == true || existing().isSealed == false) &&
+              hasNoStorageToken(incoming().coverUrl) &&
               incoming().contributorUids.hasAll(existing().contributorUids) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['coverUrl', 'contributorUids', 'isSealed', 'updatedAt'])) ||
             // Deletion request / cancellation by either member
@@ -925,6 +966,8 @@ service cloud.firestore {
             isValidSecretBoxPhoto(incoming()) &&
             incoming().id == photoId &&
             incoming().authorId == request.auth.uid &&
+            hasNoStorageToken(incoming().imageUrl) &&
+            isScopedStoragePath(incoming().storagePath, roomId, 'secret_boxes', boxId, 'photos') &&
             !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.opened &&
             !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.isSealed &&
             incoming().unlockAtMs == get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.unlockAtMs &&
@@ -963,6 +1006,9 @@ service cloud.firestore {
             isValidSecretBoxSong(incoming()) &&
             incoming().id == songId &&
             incoming().authorId == request.auth.uid &&
+            hasNoStorageToken(incoming().audioUrl) &&
+            hasNoStorageToken(incoming().coverUrl) &&
+            isScopedStoragePath(incoming().storagePath, roomId, 'secret_boxes', boxId, 'audio') &&
             !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.opened &&
             !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.isSealed &&
             incoming().unlockAtMs == get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.unlockAtMs &&
@@ -974,6 +1020,9 @@ service cloud.firestore {
             !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.opened &&
             !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.isSealed &&
             isValidSecretBoxSong(incoming()) &&
+            hasNoStorageToken(incoming().audioUrl) &&
+            hasNoStorageToken(incoming().coverUrl) &&
+            isScopedStoragePath(incoming().storagePath, roomId, 'secret_boxes', boxId, 'audio') &&
             incoming().id == existing().id &&
             incoming().authorId == existing().authorId &&
             incoming().unlockAtMs == existing().unlockAtMs &&
@@ -1021,11 +1070,15 @@ service cloud.firestore {
           allow create: if isValidId(contentId) && isRoomMember(roomId) &&
             isValidOpenWhenContent(incoming()) &&
             incoming().authorId == request.auth.uid &&
+            hasNoStorageToken(incoming().imageUrl) &&
+            isScopedStoragePath(incoming().storagePath, roomId, 'open_when', envId, 'photos') &&
             incoming().unlockAtMs == get(/databases/$(database)/documents/rooms/$(roomId)/open_when/$(envId)).data.unlockAtMs &&
             incoming().updatedAt == request.time;
           allow update: if isValidId(contentId) && isRoomMember(roomId) &&
             existing().authorId == request.auth.uid &&
             isValidOpenWhenContent(incoming()) &&
+            hasNoStorageToken(incoming().imageUrl) &&
+            isScopedStoragePath(incoming().storagePath, roomId, 'open_when', envId, 'photos') &&
             incoming().authorId == existing().authorId &&
             incoming().updatedAt == request.time &&
             incoming().unlockAtMs == get(/databases/$(database)/documents/rooms/$(roomId)/open_when/$(envId)).data.unlockAtMs;

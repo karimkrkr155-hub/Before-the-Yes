@@ -425,6 +425,8 @@ export function GamesPanel({ lang, roomId, currentUid, members, onPointsAwarded 
         }
 
         const evalResult = (await evalRes.json()) as {
+          alreadyRevealed?: boolean;
+          serverPersisted?: boolean;
           matchPercent: number;
           p1Points: number;
           p2Points: number;
@@ -434,6 +436,15 @@ export function GamesPanel({ lang, roomId, currentUid, members, onPointsAwarded 
           revealedP1Answer: string;
           revealedP2Answer: string;
         };
+
+        if (evalResult.serverPersisted) {
+          if (!evalResult.alreadyRevealed) {
+            onPointsAwarded(evalResult.p1Points + evalResult.p2Points);
+            fireHeartConfetti();
+            playSoftChime('win');
+          }
+          return;
+        }
 
         const scoreId = activeSession.sessionId;
         const scoreRef = doc(db, 'rooms', roomId, 'scores', scoreId);

@@ -16,7 +16,6 @@ import {
 } from 'firebase/firestore';
 import {
   deleteObject,
-  getDownloadURL,
   ref as storageRef,
   uploadBytesResumable,
 } from 'firebase/storage';
@@ -68,8 +67,18 @@ import {
   sanitizeStorageFileName,
   validateUploadFile,
 } from '../utils/gameLogic';
+import {
+  buildBoxCoverProxyUrl,
+  buildBoxPhotoProxyUrl,
+  buildBoxSongProxyUrl,
+  buildOpenWhenPhotoProxyUrl,
+  hasExposedStorageToken,
+  isProtectedProxyUrl,
+  resolveSafeCoverUrl,
+} from '../utils/mediaUrl';
 import { MEDIA } from '../assets/media';
 import { MediaImage } from './MediaImage';
+import { ProtectedImage } from './ProtectedMedia';
 import { SecretAudioPlayer } from './SecretAudioPlayer';
 import { fireHeartConfetti, playSoftChime } from '../utils/celebrate';
 
@@ -568,9 +577,9 @@ export function OurSecretPanel({
           }
         },
         reject,
-        async () => {
-          const url = await getDownloadURL(task.snapshot.ref);
-          resolve(url);
+        () => {
+          // Intentionally never call getDownloadURL() — download tokens bypass Storage time-locks!
+          resolve(storagePath);
         }
       );
     });
@@ -589,9 +598,10 @@ export function OurSecretPanel({
     }
     setNewCoverUploading(true);
     try {
-      const path = `rooms/${roomId}/secret_boxes/covers/photos/${makeId('cov')}_${sanitizeStorageFileName(file.name)}`;
-      const url = await uploadFileToStorage(file, path);
-      setNewCoverUrl(url);
+      const fileName = `${makeId('cov')}_${sanitizeStorageFileName(file.name)}`;
+      const path = `rooms/${roomId}/secret_boxes/covers/photos/${fileName}`;
+      await uploadFileToStorage(file, path);
+      setNewCoverUrl(buildBoxCoverProxyUrl(roomId, fileName));
       playSoftChime('send');
     } catch (err) {
       setBannerMsg(getStorageErrorMessage(err, isAr));
@@ -615,7 +625,9 @@ export function OurSecretPanel({
     setCreating(true);
     try {
       const id = makeId('sbox');
-      const safeCover = sanitizeImageUrl(newCoverUrl);
+      const safeCover = isProtectedProxyUrl(newCoverUrl)
+        ? newCoverUrl.trim()
+        : resolveSafeCoverUrl(roomId, newCoverUrl);
       await setDoc(doc(db, 'rooms', roomId, 'secret_boxes', id), {
         id,
         title: newTitle.trim().slice(0, 120),
@@ -673,11 +685,12 @@ export function OurSecretPanel({
     try {
       const pid = makeId('ph');
       const path = `rooms/${roomId}/secret_boxes/${selectedBox.id}/photos/${pid}_${sanitizeStorageFileName(file.name)}`;
-      const url = await uploadFileToStorage(file, path, setPhotoUploadingPct);
+      await uploadFileToStorage(file, path, setPhotoUploadingPct);
+      const proxyUrl = buildBoxPhotoProxyUrl(roomId, selectedBox.id, pid);
       await setDoc(doc(db, 'rooms', roomId, 'secret_boxes', selectedBox.id, 'photos', pid), {
         id: pid,
         authorId: currentUid,
-        imageUrl: url.slice(0, 1000),
+        imageUrl: proxyUrl.slice(0, 1000),
         storagePath: path.slice(0, 400),
         caption: photoCaption.trim().slice(0, 300),
         date: photoDate.slice(0, 20),
@@ -715,9 +728,14 @@ export function OurSecretPanel({
 
   async function handleSetBoxCover(imageUrl: string) {
     if (!selectedBox) return;
+    if (hasExposedStorageToken(imageUrl)) {
+      setPhotoError(isAr ? 'لا يمكن تعيين رابط قديم مكشوف كغلاف.' : 'Cannot set a legacy exposed token URL as cover.');
+      return;
+    }
     try {
+      const safeCover = isProtectedProxyUrl(imageUrl) ? imageUrl : sanitizeImageUrl(imageUrl);
       await updateDoc(doc(db, 'rooms', roomId, 'secret_boxes', selectedBox.id), {
-        coverUrl: sanitizeImageUrl(imageUrl).slice(0, 800),
+        coverUrl: safeCover.slice(0, 800),
         updatedAt: serverTimestamp(),
       });
       playSoftChime('send');
@@ -742,13 +760,14 @@ export function OurSecretPanel({
     setSongUploadingPct(0);
     try {
       const path = `rooms/${roomId}/secret_boxes/${selectedBox.id}/audio/${makeId('aud')}_${sanitizeStorageFileName(file.name)}`;
-      const url = await uploadFileToStorage(file, path, setSongUploadingPct);
+      await uploadFileToStorage(file, path, setSongUploadingPct);
       const trackTitle = songTitleInput.trim() || file.name.replace(/\.[^.]+$/, '');
       const safeCover = sanitizeImageUrl(songCoverInput);
+      const proxyAudioUrl = buildBoxSongProxyUrl(roomId, selectedBox.id);
       await setDoc(doc(db, 'rooms', roomId, 'secret_boxes', selectedBox.id, 'song', 'main'), {
         id: 'main',
         authorId: currentUid,
-        audioUrl: url.slice(0, 1000),
+        audioUrl: proxyAudioUrl.slice(0, 1000),
         storagePath: path.slice(0, 400),
         title: trackTitle.slice(0, 120),
         artist: songArtistInput.trim().slice(0, 120),
@@ -879,8 +898,8 @@ export function OurSecretPanel({
       const draftId = owDraftId || makeId('ow');
       if (!owDraftId) setOwDraftId(draftId);
       const path = `rooms/${roomId}/open_when/${draftId}/photos/${makeId('img')}_${sanitizeStorageFileName(file.name)}`;
-      const url = await uploadFileToStorage(file, path);
-      setOwImageUrl(url);
+      await uploadFileToStorage(file, path);
+      setOwImageUrl(buildOpenWhenPhotoProxyUrl(roomId, draftId));
       setOwStoragePath(path);
     } catch (err) {
       setOwError(getStorageErrorMessage(err, isAr));
@@ -908,10 +927,13 @@ export function OurSecretPanel({
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      const safeOwImg = owStoragePath
+        ? buildOpenWhenPhotoProxyUrl(roomId, id)
+        : sanitizeImageUrl(owImageUrl);
       await setDoc(doc(db, 'rooms', roomId, 'open_when', id, 'content', 'secret'), {
         authorId: currentUid,
         body: owBody.trim().slice(0, 6000),
-        imageUrl: sanitizeImageUrl(owImageUrl).slice(0, 1000),
+        imageUrl: safeOwImg.slice(0, 1000),
         storagePath: owStoragePath.slice(0, 400),
         unlockAtMs: Number.isFinite(unlockAtMs) ? unlockAtMs : 0,
         updatedAt: serverTimestamp(),
@@ -1257,8 +1279,8 @@ export function OurSecretPanel({
                   className={`text-start rounded-2xl overflow-hidden bg-gradient-to-br ${th.bgClass} border ${th.borderClass} flex flex-col cursor-pointer transition-transform hover:-translate-y-0.5`}
                 >
                   <div className="aspect-[16/9] relative overflow-hidden bg-[#120920]">
-                    <MediaImage
-                      src={box.coverUrl || MEDIA.ourSecret}
+                    <ProtectedImage
+                      src={resolveSafeCoverUrl(roomId, box.coverUrl) || MEDIA.ourSecret}
                       alt={box.title}
                       className={`w-full h-full object-cover ${cd.unlocked ? '' : 'opacity-80'}`}
                     />
@@ -1351,8 +1373,8 @@ export function OurSecretPanel({
           >
             <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
               <div className="md:col-span-5 relative rounded-2xl overflow-hidden border border-white/15 aspect-[4/3]">
-                <MediaImage
-                  src={selectedBox.coverUrl || MEDIA.ourSecret}
+                <ProtectedImage
+                  src={resolveSafeCoverUrl(roomId, selectedBox.coverUrl) || MEDIA.ourSecret}
                   alt={selectedBox.title}
                   className="w-full h-full object-cover"
                 />
@@ -1447,10 +1469,10 @@ export function OurSecretPanel({
               {song && (
                 <SecretAudioPlayer
                   lang={lang}
-                  audioUrl={song.audioUrl}
+                  audioUrl={buildBoxSongProxyUrl(roomId, selectedBox.id)}
                   title={song.title}
                   artist={song.artist}
-                  coverUrl={song.coverUrl || selectedBox.coverUrl}
+                  coverUrl={resolveSafeCoverUrl(roomId, song.coverUrl || selectedBox.coverUrl)}
                   durationHintSec={song.durationSec}
                 />
               )}
@@ -1504,7 +1526,11 @@ export function OurSecretPanel({
                           }`}
                         >
                           <div className="aspect-[4/3] overflow-hidden bg-[#E9DCEB]">
-                            <img src={ph.imageUrl} alt={ph.caption || 'Memory'} className="w-full h-full object-cover" />
+                            <ProtectedImage
+                              src={buildBoxPhotoProxyUrl(roomId, selectedBox.id, ph.id)}
+                              alt={ph.caption || 'Memory'}
+                              className="w-full h-full object-cover"
+                            />
                           </div>
                           <figcaption className="pt-3 px-1 space-y-0.5 text-center">
                             {ph.caption && <div className="text-sm font-semibold">{ph.caption}</div>}
@@ -1516,8 +1542,8 @@ export function OurSecretPanel({
                   ) : (
                     <div className="rounded-2xl bg-[#180F28] border border-[#352352] p-4 space-y-3">
                       <div className="aspect-[16/9] max-h-[420px] rounded-xl overflow-hidden bg-[#0E0818] mx-auto">
-                        <img
-                          src={photos[slideIdx % photos.length].imageUrl}
+                        <ProtectedImage
+                          src={buildBoxPhotoProxyUrl(roomId, selectedBox.id, photos[slideIdx % photos.length].id)}
                           alt={photos[slideIdx % photos.length].caption || 'Slide'}
                           className="w-full h-full object-contain"
                         />
@@ -1737,7 +1763,11 @@ export function OurSecretPanel({
                       {photos.map((ph) => (
                         <div key={ph.id} className="bg-[#FDF6F9] text-[#24132F] p-2.5 pb-3 rounded-md space-y-2">
                           <div className="aspect-[4/3] overflow-hidden bg-[#E9DCEB]">
-                            <img src={ph.imageUrl} alt={ph.caption || 'Memory'} className="w-full h-full object-cover" />
+                            <ProtectedImage
+                              src={buildBoxPhotoProxyUrl(roomId, selectedBox.id, ph.id)}
+                              alt={ph.caption || 'Memory'}
+                              className="w-full h-full object-cover"
+                            />
                           </div>
                           <div className="px-1 space-y-1">
                             {ph.caption && <div className="text-xs font-semibold truncate">{ph.caption}</div>}
@@ -1746,7 +1776,7 @@ export function OurSecretPanel({
                               <div className="flex items-center gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => handleSetBoxCover(ph.imageUrl)}
+                                  onClick={() => handleSetBoxCover(buildBoxPhotoProxyUrl(roomId, selectedBox.id, ph.id))}
                                   className="text-[#BE185D] font-semibold cursor-pointer"
                                 >
                                   {isAr ? 'تعيين غلاف' : 'Set cover'}
@@ -1829,10 +1859,10 @@ export function OurSecretPanel({
                   {song && (
                     <SecretAudioPlayer
                       lang={lang}
-                      audioUrl={song.audioUrl}
+                      audioUrl={buildBoxSongProxyUrl(roomId, selectedBox.id)}
                       title={song.title}
                       artist={song.artist}
-                      coverUrl={song.coverUrl || selectedBox.coverUrl}
+                      coverUrl={resolveSafeCoverUrl(roomId, song.coverUrl || selectedBox.coverUrl)}
                       durationHintSec={song.durationSec}
                     />
                   )}
@@ -1882,7 +1912,15 @@ export function OurSecretPanel({
                           {revealed ? (
                             <div className="space-y-2">
                               {revealed.imageUrl && (
-                                <img src={revealed.imageUrl} alt={env.title} className="w-full rounded-lg aspect-[4/3] object-cover" />
+                                <ProtectedImage
+                                  src={
+                                    revealed.storagePath || hasExposedStorageToken(revealed.imageUrl)
+                                      ? buildOpenWhenPhotoProxyUrl(roomId, env.id)
+                                      : revealed.imageUrl
+                                  }
+                                  alt={env.title}
+                                  className="w-full rounded-lg aspect-[4/3] object-cover"
+                                />
                               )}
                               {renderFormattedLetter(revealed.body)}
                             </div>

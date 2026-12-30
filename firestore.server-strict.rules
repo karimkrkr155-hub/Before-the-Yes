@@ -1,0 +1,1051 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isValidRoomCode(id) {
+      return id is string && id.size() == 6 && id.matches('^[A-Z0-9]{6}$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+    function isRoomMember(roomId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
+    }
+    function isBoundedStrList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+    function hasNoStorageToken(url) {
+      return !(url is string) || !url.matches('.*firebasestorage\\.googleapis\\.com.*[?&]token=.*');
+    }
+    function isScopedStoragePath(storagePath, roomId, scopeSegment, parentId, mediaKind) {
+      return storagePath == '' || (
+        storagePath is string &&
+        !storagePath.matches('.*\\.\\..*') &&
+        storagePath.matches('^rooms/' + roomId + '/' + scopeSegment + '/' + parentId + '/' + mediaKind + '/[a-zA-Z0-9_.\\-]+$')
+      );
+    }
+
+    // Validation Blueprints
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'avatar', 'language', 'currentRoomId', 'relationshipStartDate', 'privacyShareAiContext', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'avatar', 'language', 'currentRoomId', 'relationshipStartDate', 'privacyShareAiContext', 'createdAt', 'updatedAt']) &&
+        data.uid == request.auth.uid &&
+        isNonEmptyStr(data.displayName, 60) &&
+        isStr(data.avatar, 500) &&
+        data.language in ['ar', 'en'] &&
+        isStr(data.currentRoomId, 12) &&
+        isStr(data.relationshipStartDate, 20) &&
+        data.privacyShareAiContext is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll(['roomId', 'code', 'name', 'creatorId', 'partnerId', 'memberUids', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['roomId', 'code', 'name', 'creatorId', 'partnerId', 'memberUids', 'status', 'createdAt', 'updatedAt']) &&
+        isValidRoomCode(data.roomId) &&
+        data.code == data.roomId &&
+        isNonEmptyStr(data.name, 80) &&
+        isNonEmptyStr(data.creatorId, 128) &&
+        isStr(data.partnerId, 128) &&
+        data.memberUids is list &&
+        data.memberUids.size() >= 1 &&
+        data.memberUids.size() <= 2 &&
+        data.memberUids[0] is string &&
+        data.status in ['waiting', 'active', 'closed'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'avatar', 'online', 'typing', 'totalPoints', 'wins', 'level', 'role', 'joinedAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'avatar', 'online', 'typing', 'totalPoints', 'wins', 'level', 'role', 'joinedAt', 'updatedAt']) &&
+        isNonEmptyStr(data.uid, 128) &&
+        isNonEmptyStr(data.displayName, 60) &&
+        isStr(data.avatar, 500) &&
+        data.online is bool &&
+        data.typing is bool &&
+        data.totalPoints is number && data.totalPoints >= 0 && data.totalPoints <= 10000000 &&
+        data.wins is number && data.wins >= 0 && data.wins <= 1000000 &&
+        data.level is number && data.level >= 1 && data.level <= 500 &&
+        data.role in ['host', 'partner'] &&
+        data.joinedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGameSession(data) {
+      return data.keys().hasAll(['sessionId', 'gameType', 'category', 'status', 'hostId', 'roundIndex', 'totalRounds', 'promptText', 'promptOptions', 'clueText', 'drawingData', 'audioClue', 'submittedUids', 'revealedP1Uid', 'revealedP1Answer', 'revealedP2Uid', 'revealedP2Answer', 'matchPercent', 'p1RoundPoints', 'p2RoundPoints', 'winnerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['sessionId', 'gameType', 'category', 'status', 'hostId', 'roundIndex', 'totalRounds', 'promptText', 'promptOptions', 'clueText', 'drawingData', 'audioClue', 'submittedUids', 'revealedP1Uid', 'revealedP1Answer', 'revealedP2Uid', 'revealedP2Answer', 'matchPercent', 'p1RoundPoints', 'p2RoundPoints', 'winnerUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.sessionId) &&
+        data.gameType in ['know_each_other', 'read_my_mind', 'secret_choice', 'what_if', 'guess_emoji', 'draw_guess', 'memory_challenge', 'who_is_more', 'voice_guess', 'quick_challenge'] &&
+        isStr(data.category, 40) &&
+        data.status in ['active', 'revealed', 'completed'] &&
+        isNonEmptyStr(data.hostId, 128) &&
+        data.roundIndex is number && data.roundIndex >= 0 && data.roundIndex <= 50 &&
+        data.totalRounds is number && data.totalRounds >= 1 && data.totalRounds <= 50 &&
+        isStr(data.promptText, 500) &&
+        isBoundedStrList(data.promptOptions, 8) &&
+        isStr(data.clueText, 300) &&
+        isStr(data.drawingData, 120000) &&
+        isStr(data.audioClue, 250000) &&
+        isBoundedStrList(data.submittedUids, 2) &&
+        isStr(data.revealedP1Uid, 128) &&
+        isStr(data.revealedP1Answer, 400) &&
+        isStr(data.revealedP2Uid, 128) &&
+        isStr(data.revealedP2Answer, 400) &&
+        data.matchPercent is number && data.matchPercent >= 0 && data.matchPercent <= 100 &&
+        data.p1RoundPoints is number && data.p1RoundPoints >= 0 && data.p1RoundPoints <= 1000 &&
+        data.p2RoundPoints is number && data.p2RoundPoints >= 0 && data.p2RoundPoints <= 1000 &&
+        isStr(data.winnerUid, 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateAnswer(data) {
+      return data.keys().hasAll(['userId', 'answer', 'commitment', 'targetGuess', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'answer', 'commitment', 'targetGuess', 'createdAt', 'updatedAt']) &&
+        data.userId == request.auth.uid &&
+        isStr(data.answer, 400) &&
+        isStr(data.commitment, 128) &&
+        isStr(data.targetGuess, 400) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidScore(data) {
+      return data.keys().hasAll(['id', 'gameType', 'p1Uid', 'p1Score', 'p2Uid', 'p2Score', 'winnerUid', 'matchPercent', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'gameType', 'p1Uid', 'p1Score', 'p2Uid', 'p2Score', 'winnerUid', 'matchPercent', 'summary', 'createdAt']) &&
+        isValidId(data.id) &&
+        isStr(data.gameType, 40) &&
+        isStr(data.p1Uid, 128) &&
+        data.p1Score is number && data.p1Score >= 0 && data.p1Score <= 10000 &&
+        isStr(data.p2Uid, 128) &&
+        data.p2Score is number && data.p2Score >= 0 && data.p2Score <= 10000 &&
+        isStr(data.winnerUid, 128) &&
+        data.matchPercent is number && data.matchPercent >= 0 && data.matchPercent <= 100 &&
+        isStr(data.summary, 300) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCustomQuestion(data) {
+      return data.keys().hasAll(['id', 'creatorId', 'category', 'text', 'options', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'creatorId', 'category', 'text', 'options', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.creatorId == request.auth.uid &&
+        isStr(data.category, 40) &&
+        isNonEmptyStr(data.text, 300) &&
+        isBoundedStrList(data.options, 6) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDailySurprise(data) {
+      return data.keys().hasAll(['dayKey', 'kind', 'titleAr', 'titleEn', 'promptAr', 'promptEn', 'rewardPoints', 'claimedByUids', 'secretNote', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['dayKey', 'kind', 'titleAr', 'titleEn', 'promptAr', 'promptEn', 'rewardPoints', 'claimedByUids', 'secretNote', 'createdAt', 'updatedAt']) &&
+        data.dayKey is string && data.dayKey.size() == 10 && data.dayKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        isStr(data.kind, 40) &&
+        isStr(data.titleAr, 120) &&
+        isStr(data.titleEn, 120) &&
+        isStr(data.promptAr, 400) &&
+        isStr(data.promptEn, 400) &&
+        data.rewardPoints is number && data.rewardPoints >= 0 && data.rewardPoints <= 500 &&
+        isBoundedStrList(data.claimedByUids, 2) &&
+        isStr(data.secretNote, 300) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSurpriseHistory(data) {
+      return data.keys().hasAll(['id', 'dayKey', 'userId', 'titleAr', 'titleEn', 'rewardPoints', 'response', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'dayKey', 'userId', 'titleAr', 'titleEn', 'rewardPoints', 'response', 'createdAt']) &&
+        isValidId(data.id) &&
+        isStr(data.dayKey, 10) &&
+        data.userId == request.auth.uid &&
+        isStr(data.titleAr, 120) &&
+        isStr(data.titleEn, 120) &&
+        data.rewardPoints is number && data.rewardPoints >= 0 && data.rewardPoints <= 500 &&
+        isStr(data.response, 400) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidLoveAiMsg(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'role', 'style', 'content', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'role', 'style', 'content', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.ownerId == request.auth.uid &&
+        data.role in ['user', 'assistant'] &&
+        data.style in ['romantic', 'funny', 'spontaneous', 'smart'] &&
+        isStr(data.content, 4000) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPrivateWorld(data) {
+      return data.keys().hasAll(['homeUnlockedRooms', 'homeDecorTheme', 'homeFurnitureIds', 'islandUnlockedZones', 'sharedPoints', 'streakDays', 'lastSurpriseDay', 'relationshipStartDate', 'updatedAt']) &&
+        data.keys().hasOnly(['homeUnlockedRooms', 'homeDecorTheme', 'homeFurnitureIds', 'islandUnlockedZones', 'sharedPoints', 'streakDays', 'lastSurpriseDay', 'relationshipStartDate', 'updatedAt']) &&
+        isBoundedStrList(data.homeUnlockedRooms, 12) &&
+        isStr(data.homeDecorTheme, 40) &&
+        isBoundedStrList(data.homeFurnitureIds, 30) &&
+        isBoundedStrList(data.islandUnlockedZones, 12) &&
+        data.sharedPoints is number && data.sharedPoints >= 0 && data.sharedPoints <= 10000000 &&
+        data.streakDays is number && data.streakDays >= 0 && data.streakDays <= 100000 &&
+        isStr(data.lastSurpriseDay, 10) &&
+        isStr(data.relationshipStartDate, 20) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMemory(data) {
+      return data.keys().hasAll(['id', 'authorId', 'title', 'date', 'description', 'imageUrl', 'category', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'authorId', 'title', 'date', 'description', 'imageUrl', 'category', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.authorId == request.auth.uid &&
+        isNonEmptyStr(data.title, 120) &&
+        isStr(data.date, 20) &&
+        isStr(data.description, 1000) &&
+        isStr(data.imageUrl, 600) &&
+        isStr(data.category, 40) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFutureMessageMeta(data) {
+      return data.keys().hasAll(['id', 'authorId', 'recipientUid', 'title', 'unlockAtMs', 'opened', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'authorId', 'recipientUid', 'title', 'unlockAtMs', 'opened', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isNonEmptyStr(data.authorId, 128) &&
+        isStr(data.recipientUid, 128) &&
+        isNonEmptyStr(data.title, 120) &&
+        data.unlockAtMs is number &&
+        data.opened is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFutureMessageSecret(data) {
+      return data.keys().hasAll(['authorId', 'recipientUid', 'body', 'unlockAtMs', 'createdAt']) &&
+        data.keys().hasOnly(['authorId', 'recipientUid', 'body', 'unlockAtMs', 'createdAt']) &&
+        data.authorId == request.auth.uid &&
+        isStr(data.recipientUid, 128) &&
+        isNonEmptyStr(data.body, 2000) &&
+        data.unlockAtMs is number &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCalendarEvent(data) {
+      return data.keys().hasAll(['id', 'authorId', 'title', 'date', 'kind', 'note', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'authorId', 'title', 'date', 'kind', 'note', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.authorId == request.auth.uid &&
+        isNonEmptyStr(data.title, 120) &&
+        isStr(data.date, 20) &&
+        data.kind in ['anniversary', 'birthday', 'date', 'milestone'] &&
+        isStr(data.note, 400) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll(['id', 'senderId', 'senderName', 'senderAvatar', 'text', 'imageUrl', 'sticker', 'replyToId', 'replyToText', 'reaction', 'readByUids', 'deletedForUids', 'deletedForAll', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'senderId', 'senderName', 'senderAvatar', 'text', 'imageUrl', 'sticker', 'replyToId', 'replyToText', 'reaction', 'readByUids', 'deletedForUids', 'deletedForAll', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isNonEmptyStr(data.senderId, 128) &&
+        isStr(data.senderName, 60) &&
+        isStr(data.senderAvatar, 500) &&
+        isStr(data.text, 1500) &&
+        isStr(data.imageUrl, 600) &&
+        isStr(data.sticker, 40) &&
+        isStr(data.replyToId, 128) &&
+        isStr(data.replyToText, 200) &&
+        isStr(data.reaction, 20) &&
+        isBoundedStrList(data.readByUids, 2) &&
+        isBoundedStrList(data.deletedForUids, 2) &&
+        data.deletedForAll is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVoiceCall(data) {
+      return data.keys().hasAll(['id', 'callerId', 'callerName', 'callerAvatar', 'calleeId', 'status', 'offerSdp', 'answerSdp', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'callerId', 'callerName', 'callerAvatar', 'calleeId', 'status', 'offerSdp', 'answerSdp', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isNonEmptyStr(data.callerId, 128) &&
+        isStr(data.callerName, 60) &&
+        isStr(data.callerAvatar, 500) &&
+        isStr(data.calleeId, 128) &&
+        data.status in ['ringing', 'active', 'rejected', 'ended', 'busy', 'missed'] &&
+        isStr(data.offerSdp, 40000) &&
+        isStr(data.answerSdp, 40000) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCallSignal(data) {
+      return data.keys().hasAll(['id', 'callId', 'senderId', 'role', 'candidateJson', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'callId', 'senderId', 'role', 'candidateJson', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.callId) &&
+        data.senderId == request.auth.uid &&
+        data.role in ['caller', 'callee'] &&
+        isStr(data.candidateJson, 4000) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAchievement(data) {
+      return data.keys().hasAll(['id', 'key', 'titleAr', 'titleEn', 'unlockedByUid', 'rewardPoints', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'key', 'titleAr', 'titleEn', 'unlockedByUid', 'rewardPoints', 'createdAt']) &&
+        isValidId(data.id) &&
+        isStr(data.key, 60) &&
+        isStr(data.titleAr, 120) &&
+        isStr(data.titleEn, 120) &&
+        data.unlockedByUid == request.auth.uid &&
+        data.rewardPoints is number && data.rewardPoints >= 0 && data.rewardPoints <= 1000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'targetUid', 'kind', 'titleAr', 'titleEn', 'bodyAr', 'bodyEn', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'targetUid', 'kind', 'titleAr', 'titleEn', 'bodyAr', 'bodyEn', 'read', 'createdAt']) &&
+        isValidId(data.id) &&
+        isNonEmptyStr(data.targetUid, 128) &&
+        isStr(data.kind, 40) &&
+        isStr(data.titleAr, 120) &&
+        isStr(data.titleEn, 120) &&
+        isStr(data.bodyAr, 300) &&
+        isStr(data.bodyEn, 300) &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSecretBox(data) {
+      return data.keys().hasAll(['id', 'title', 'description', 'creatorId', 'unlockAtMs', 'coverUrl', 'themeId', 'mode', 'allowBothContribute', 'contributorUids', 'isSealed', 'opened', 'deleteRequestedByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'title', 'description', 'creatorId', 'unlockAtMs', 'coverUrl', 'themeId', 'mode', 'allowBothContribute', 'contributorUids', 'isSealed', 'opened', 'deleteRequestedByUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isNonEmptyStr(data.title, 120) &&
+        isStr(data.description, 400) &&
+        isNonEmptyStr(data.creatorId, 128) &&
+        data.unlockAtMs is number && data.unlockAtMs > 0 &&
+        isStr(data.coverUrl, 800) &&
+        isStr(data.themeId, 40) &&
+        data.mode in ['single', 'mutual'] &&
+        data.allowBothContribute is bool &&
+        isBoundedStrList(data.contributorUids, 2) &&
+        data.isSealed is bool &&
+        data.opened is bool &&
+        isStr(data.deleteRequestedByUid, 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSecretBoxLetter(data) {
+      return data.keys().hasAll(['id', 'authorId', 'authorName', 'title', 'body', 'isDraft', 'unlockAtMs', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'authorId', 'authorName', 'title', 'body', 'isDraft', 'unlockAtMs', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isNonEmptyStr(data.authorId, 128) &&
+        isStr(data.authorName, 60) &&
+        isStr(data.title, 120) &&
+        isStr(data.body, 8000) &&
+        data.isDraft is bool &&
+        data.unlockAtMs is number && data.unlockAtMs > 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSecretBoxPhoto(data) {
+      return data.keys().hasAll(['id', 'authorId', 'imageUrl', 'storagePath', 'caption', 'date', 'unlockAtMs', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'authorId', 'imageUrl', 'storagePath', 'caption', 'date', 'unlockAtMs', 'createdAt']) &&
+        isValidId(data.id) &&
+        isNonEmptyStr(data.authorId, 128) &&
+        isNonEmptyStr(data.imageUrl, 1000) &&
+        isStr(data.storagePath, 400) &&
+        isStr(data.caption, 300) &&
+        isStr(data.date, 20) &&
+        data.unlockAtMs is number && data.unlockAtMs > 0 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSecretBoxSong(data) {
+      return data.keys().hasAll(['id', 'authorId', 'audioUrl', 'storagePath', 'title', 'artist', 'coverUrl', 'durationSec', 'unlockAtMs', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'authorId', 'audioUrl', 'storagePath', 'title', 'artist', 'coverUrl', 'durationSec', 'unlockAtMs', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isNonEmptyStr(data.authorId, 128) &&
+        isNonEmptyStr(data.audioUrl, 1000) &&
+        isStr(data.storagePath, 400) &&
+        isNonEmptyStr(data.title, 120) &&
+        isStr(data.artist, 120) &&
+        isStr(data.coverUrl, 1000) &&
+        data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 7200 &&
+        data.unlockAtMs is number && data.unlockAtMs > 0 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSecretBoxThemeUnlock(data) {
+      return data.keys().hasAll(['themeId', 'unlockedByUid', 'cost', 'createdAt']) &&
+        data.keys().hasOnly(['themeId', 'unlockedByUid', 'cost', 'createdAt']) &&
+        isValidId(data.themeId) &&
+        data.unlockedByUid == request.auth.uid &&
+        data.cost is number && data.cost >= 0 && data.cost <= 1000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidOpenWhen(data) {
+      return data.keys().hasAll(['id', 'templateKey', 'title', 'authorId', 'unlockAtMs', 'opened', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'templateKey', 'title', 'authorId', 'unlockAtMs', 'opened', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.templateKey in ['sad', 'miss_me', 'happy', 'encouragement', 'miss_each_other', 'birthday', 'anniversary'] &&
+        isNonEmptyStr(data.title, 120) &&
+        isNonEmptyStr(data.authorId, 128) &&
+        data.unlockAtMs is number && data.unlockAtMs >= 0 &&
+        data.opened is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOpenWhenContent(data) {
+      return data.keys().hasAll(['authorId', 'body', 'imageUrl', 'storagePath', 'unlockAtMs', 'updatedAt']) &&
+        data.keys().hasOnly(['authorId', 'body', 'imageUrl', 'storagePath', 'unlockAtMs', 'updatedAt']) &&
+        isNonEmptyStr(data.authorId, 128) &&
+        isStr(data.body, 6000) &&
+        isStr(data.imageUrl, 1000) &&
+        isStr(data.storagePath, 400) &&
+        data.unlockAtMs is number && data.unlockAtMs >= 0 &&
+        data.updatedAt is timestamp;
+    }
+
+    // 1. Private User Accounts (Owner-Only PII Isolation)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
+        isValidUser(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
+        isValidUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatar', 'language', 'currentRoomId', 'relationshipStartDate', 'privacyShareAiContext', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // 2. Private 2-Player Rooms
+    match /rooms/{roomId} {
+      allow get: if isSignedIn() && isValidRoomCode(roomId) && (
+        request.auth.uid in existing().memberUids ||
+        (existing().status == 'waiting' && existing().partnerId == '')
+      );
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isSignedIn() && isValidRoomCode(roomId) &&
+        isValidRoom(incoming()) &&
+        incoming().roomId == roomId &&
+        incoming().creatorId == request.auth.uid &&
+        incoming().partnerId == '' &&
+        incoming().memberUids.size() == 1 &&
+        incoming().memberUids[0] == request.auth.uid &&
+        incoming().status == 'waiting' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidRoomCode(roomId) &&
+        isValidRoom(incoming()) &&
+        incoming().roomId == existing().roomId &&
+        incoming().code == existing().code &&
+        incoming().creatorId == existing().creatorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().status != 'closed' && (
+          // Action: Partner Join (Strictly blocks 3rd player)
+          (existing().status == 'waiting' &&
+            existing().partnerId == '' &&
+            existing().memberUids.size() == 1 &&
+            request.auth.uid != existing().creatorId &&
+            incoming().partnerId == request.auth.uid &&
+            incoming().memberUids.size() == 2 &&
+            incoming().memberUids[0] == existing().creatorId &&
+            incoming().memberUids[1] == request.auth.uid &&
+            incoming().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['partnerId', 'memberUids', 'status', 'updatedAt'])) ||
+          // Action: Member Rename or Close
+          (request.auth.uid in existing().memberUids &&
+            incoming().partnerId == existing().partnerId &&
+            incoming().memberUids == existing().memberUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'status', 'updatedAt']))
+        );
+
+      // 2a. Room Members (non-PII presence & scores)
+      match /members/{memberUid} {
+        allow get: if isValidId(memberUid) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        allow create: if isValidId(memberUid) && isRoomMember(roomId) &&
+          memberUid == request.auth.uid &&
+          isValidMember(incoming()) &&
+          incoming().uid == request.auth.uid &&
+          incoming().role == (request.auth.uid == get(/databases/$(database)/documents/rooms/$(roomId)).data.creatorId ? 'host' : 'partner') &&
+          incoming().totalPoints == 0 &&
+          incoming().wins == 0 &&
+          incoming().level == 1 &&
+          incoming().joinedAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(memberUid) && isRoomMember(roomId) &&
+          memberUid == request.auth.uid &&
+          isValidMember(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          incoming().totalPoints == existing().totalPoints &&
+          incoming().wins == existing().wins &&
+          incoming().level == existing().level &&
+          incoming().joinedAt == existing().joinedAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatar', 'online', 'typing', 'updatedAt']);
+      }
+
+      // 2b. Live Game Sessions
+      match /game_sessions/{sessionId} {
+        allow get: if isValidId(sessionId) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        allow create: if isValidId(sessionId) && isRoomMember(roomId) &&
+          isValidGameSession(incoming()) &&
+          incoming().sessionId == sessionId &&
+          incoming().hostId == request.auth.uid &&
+          incoming().status == 'active' &&
+          incoming().submittedUids.size() == 0 &&
+          incoming().revealedP1Uid == '' &&
+          incoming().revealedP1Answer == '' &&
+          incoming().revealedP2Uid == '' &&
+          incoming().revealedP2Answer == '' &&
+          incoming().matchPercent == 0 &&
+          incoming().p1RoundPoints == 0 &&
+          incoming().p2RoundPoints == 0 &&
+          incoming().winnerUid == '' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(sessionId) && isRoomMember(roomId) &&
+          isValidGameSession(incoming()) &&
+          incoming().sessionId == existing().sessionId &&
+          incoming().gameType == existing().gameType &&
+          incoming().hostId == existing().hostId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          existing().status == 'active' && (
+            // Branch A: Submitting ONLY caller's own immutable answer (cannot add partner UID!)
+            (incoming().status == 'active' &&
+              !(request.auth.uid in existing().submittedUids) &&
+              existsAfter(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)/private_answers/$(request.auth.uid)) &&
+              getAfter(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)/private_answers/$(request.auth.uid)).data.userId == request.auth.uid &&
+              ((existing().submittedUids.size() == 0 &&
+                incoming().submittedUids.size() == 1 &&
+                incoming().submittedUids[0] == request.auth.uid) ||
+               (existing().submittedUids.size() == 1 &&
+                incoming().submittedUids.size() == 2 &&
+                incoming().submittedUids.hasAll(existing().submittedUids) &&
+                request.auth.uid in incoming().submittedUids)) &&
+              incoming().revealedP1Uid == '' &&
+              incoming().revealedP1Answer == '' &&
+              incoming().revealedP2Uid == '' &&
+              incoming().revealedP2Answer == '' &&
+              incoming().matchPercent == 0 &&
+              incoming().p1RoundPoints == 0 &&
+              incoming().p2RoundPoints == 0 &&
+              incoming().winnerUid == '' && (
+                (request.auth.uid == existing().hostId &&
+                  incoming().diff(existing()).affectedKeys().hasOnly(['clueText', 'drawingData', 'audioClue', 'submittedUids', 'updatedAt'])) ||
+                incoming().diff(existing()).affectedKeys().hasOnly(['submittedUids', 'updatedAt'])
+              ))
+            // Branch B REMOVED in server-strict mode: ONLY backend Admin SDK may reveal rounds, calculate scores, and award points.
+          );
+
+        // 2c. Secret Answers: IMMUTABLE once submitted; partner CANNOT read until BOTH real answer docs exist & submittedUids.size() == 2
+        match /private_answers/{userId} {
+          allow get: if isValidId(userId) && isRoomMember(roomId) && (
+            userId == request.auth.uid || (
+              exists(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)/private_answers/$(request.auth.uid)) &&
+              exists(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)/private_answers/$(userId)) &&
+              get(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)).data.submittedUids.size() == 2 &&
+              request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)).data.submittedUids &&
+              userId in get(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)).data.submittedUids
+            )
+          );
+          allow create: if isValidId(userId) && isRoomMember(roomId) &&
+            userId == request.auth.uid &&
+            isValidPrivateAnswer(incoming()) &&
+            get(/databases/$(database)/documents/rooms/$(roomId)/game_sessions/$(sessionId)).data.status == 'active' &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time;
+          // No update or delete allowed: prevents peeking at partner's answer and editing own answer
+        }
+      }
+
+      // 2d. Score History (deterministic id == sessionId; MUST match post-transaction revealed game session!)
+      match /scores/{scoreId} {
+        allow get: if isValidId(scoreId) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        // Client writes disabled in server-strict mode: backend Admin SDK writes scores exclusively.
+      }
+
+      // 2e. Custom Couple Questions
+      match /custom_questions/{questionId} {
+        allow get: if isValidId(questionId) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        allow create: if isValidId(questionId) && isRoomMember(roomId) &&
+          isValidCustomQuestion(incoming()) &&
+          incoming().id == questionId &&
+          incoming().createdAt == request.time;
+        allow delete: if isValidId(questionId) && isRoomMember(roomId) &&
+          existing().creatorId == request.auth.uid;
+      }
+
+      // 2f. Daily Surprises (Cairo Date Keyed)
+      match /daily_surprises/{dayKey} {
+        allow get: if isValidId(dayKey) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        allow create: if isValidId(dayKey) && isRoomMember(roomId) &&
+          isValidDailySurprise(incoming()) &&
+          incoming().dayKey == dayKey &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(dayKey) && isRoomMember(roomId) &&
+          isValidDailySurprise(incoming()) &&
+          incoming().dayKey == existing().dayKey &&
+          incoming().rewardPoints == existing().rewardPoints &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().claimedByUids.size() >= existing().claimedByUids.size() &&
+          request.auth.uid in incoming().claimedByUids &&
+          incoming().claimedByUids.hasAll(existing().claimedByUids) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['claimedByUids', 'secretNote', 'updatedAt']);
+      }
+
+      // 2g. Surprise History
+      match /surprise_history/{historyId} {
+        allow get: if isValidId(historyId) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        allow create: if isValidId(historyId) && isRoomMember(roomId) &&
+          isValidSurpriseHistory(incoming()) &&
+          incoming().id == historyId &&
+          incoming().createdAt == request.time;
+      }
+
+      // 2h. Love AI Private Conversations (STRICTLY Owner-Only)
+      match /love_ai_conversations/{msgId} {
+        allow get: if isValidId(msgId) && isRoomMember(roomId) && existing().ownerId == request.auth.uid;
+        allow list: if isRoomMember(roomId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(msgId) && isRoomMember(roomId) &&
+          isValidLoveAiMsg(incoming()) &&
+          incoming().id == msgId &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow delete: if isValidId(msgId) && isRoomMember(roomId) && existing().ownerId == request.auth.uid;
+      }
+
+      // 2i. Private Virtual World (Our Home & Island)
+      match /private_world/{worldDocId} {
+        allow get: if isValidId(worldDocId) && isRoomMember(roomId);
+        allow create: if isValidId(worldDocId) && isRoomMember(roomId) &&
+          isValidPrivateWorld(incoming()) &&
+          incoming().sharedPoints == 0 &&
+          incoming().streakDays == 0 &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(worldDocId) && isRoomMember(roomId) &&
+          isValidPrivateWorld(incoming()) &&
+          incoming().sharedPoints <= existing().sharedPoints + 50 &&
+          incoming().streakDays <= existing().streakDays + 1 &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['homeUnlockedRooms', 'homeDecorTheme', 'homeFurnitureIds', 'islandUnlockedZones', 'sharedPoints', 'streakDays', 'lastSurpriseDay', 'relationshipStartDate', 'updatedAt']);
+      }
+
+      // 2j. Memory Museum
+      match /memories/{memoryId} {
+        allow get: if isValidId(memoryId) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        allow create: if isValidId(memoryId) && isRoomMember(roomId) &&
+          isValidMemory(incoming()) &&
+          incoming().id == memoryId &&
+          incoming().createdAt == request.time;
+        allow delete: if isValidId(memoryId) && isRoomMember(roomId) && existing().authorId == request.auth.uid;
+      }
+
+      // 2k. Time-Locked Future Messages
+      match /future_messages/{messageId} {
+        allow get: if isValidId(messageId) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        allow create: if isValidId(messageId) && isRoomMember(roomId) &&
+          isValidFutureMessageMeta(incoming()) &&
+          incoming().id == messageId &&
+          incoming().authorId == request.auth.uid &&
+          incoming().opened == false &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(messageId) && isRoomMember(roomId) &&
+          isValidFutureMessageMeta(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().authorId == existing().authorId &&
+          incoming().recipientUid == existing().recipientUid &&
+          incoming().unlockAtMs == existing().unlockAtMs &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          !existing().opened &&
+          request.time.toMillis() >= existing().unlockAtMs &&
+          incoming().opened == true &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['opened', 'updatedAt']);
+
+        match /content/{contentId} {
+          allow get: if isValidId(contentId) && isRoomMember(roomId) && (
+            existing().authorId == request.auth.uid ||
+            request.time.toMillis() >= existing().unlockAtMs
+          );
+          allow create: if isValidId(contentId) && isRoomMember(roomId) &&
+            isValidFutureMessageSecret(incoming()) &&
+            incoming().authorId == request.auth.uid &&
+            incoming().unlockAtMs == get(/databases/$(database)/documents/rooms/$(roomId)/future_messages/$(messageId)).data.unlockAtMs &&
+            incoming().createdAt == request.time;
+        }
+      }
+
+      // 2l. Couple Calendar
+      match /calendar_events/{eventId} {
+        allow get: if isValidId(eventId) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        allow create: if isValidId(eventId) && isRoomMember(roomId) &&
+          isValidCalendarEvent(incoming()) &&
+          incoming().id == eventId &&
+          incoming().createdAt == request.time;
+        allow delete: if isValidId(eventId) && isRoomMember(roomId) && existing().authorId == request.auth.uid;
+      }
+
+      // 2m. Live Text Chat
+      match /chat_messages/{msgId} {
+        allow get: if isValidId(msgId) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        allow create: if isValidId(msgId) && isRoomMember(roomId) &&
+          isValidChatMessage(incoming()) &&
+          incoming().id == msgId &&
+          incoming().senderId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(msgId) && isRoomMember(roomId) &&
+          isValidChatMessage(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().senderId == existing().senderId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            // Sender can delete for everyone
+            (existing().senderId == request.auth.uid &&
+              incoming().deletedForAll == true &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['deletedForAll', 'text', 'imageUrl', 'sticker', 'updatedAt'])) ||
+            // Either member can mark read, react, or delete for self (without removing partner's flags)
+            (incoming().readByUids.hasAll(existing().readByUids) &&
+              incoming().deletedForUids.hasAll(existing().deletedForUids) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['reaction', 'readByUids', 'deletedForUids', 'updatedAt']))
+          );
+      }
+
+      // 2n. Live WebRTC Voice Calls & Signals
+      match /voice_calls/{callId} {
+        allow get: if isValidId(callId) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        allow create: if isValidId(callId) && isRoomMember(roomId) &&
+          isValidVoiceCall(incoming()) &&
+          incoming().id == callId &&
+          incoming().callerId == request.auth.uid &&
+          incoming().calleeId != request.auth.uid &&
+          incoming().calleeId in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
+          incoming().status == 'ringing' &&
+          incoming().answerSdp == '' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(callId) && isRoomMember(roomId) &&
+          isValidVoiceCall(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().callerId == existing().callerId &&
+          incoming().calleeId == existing().calleeId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (request.auth.uid == existing().calleeId &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answerSdp', 'updatedAt'])) ||
+            (request.auth.uid == existing().callerId &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'offerSdp', 'updatedAt']))
+          );
+      }
+
+      match /call_signals/{signalId} {
+        allow get: if isValidId(signalId) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        allow create: if isValidId(signalId) && isRoomMember(roomId) &&
+          isValidCallSignal(incoming()) &&
+          incoming().id == signalId &&
+          exists(/databases/$(database)/documents/rooms/$(roomId)/voice_calls/$(incoming().callId)) &&
+          (request.auth.uid == get(/databases/$(database)/documents/rooms/$(roomId)/voice_calls/$(incoming().callId)).data.callerId ||
+            request.auth.uid == get(/databases/$(database)/documents/rooms/$(roomId)/voice_calls/$(incoming().callId)).data.calleeId) &&
+          incoming().createdAt == request.time;
+      }
+
+      // 2o. Achievements
+      match /achievements/{achId} {
+        allow get: if isValidId(achId) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        allow create: if isValidId(achId) && isRoomMember(roomId) &&
+          isValidAchievement(incoming()) &&
+          incoming().id == achId &&
+          incoming().createdAt == request.time;
+      }
+
+      // 2p. In-App Notifications
+      match /notifications/{notifId} {
+        allow get: if isValidId(notifId) && isRoomMember(roomId) && existing().targetUid == request.auth.uid;
+        allow list: if isRoomMember(roomId) && resource.data.targetUid == request.auth.uid;
+        allow create: if isValidId(notifId) && isRoomMember(roomId) &&
+          isValidNotification(incoming()) &&
+          incoming().id == notifId &&
+          incoming().targetUid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
+          incoming().createdAt == request.time;
+        allow update: if isValidId(notifId) && isRoomMember(roomId) &&
+          existing().targetUid == request.auth.uid &&
+          isValidNotification(incoming()) &&
+          incoming().targetUid == existing().targetUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      }
+
+      // 2q. Our Secret - Unlocked Box Themes
+      match /secret_box_themes/{themeId} {
+        allow get: if isValidId(themeId) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        allow create: if isValidId(themeId) && isRoomMember(roomId) &&
+          isValidSecretBoxThemeUnlock(incoming()) &&
+          incoming().themeId == themeId &&
+          incoming().createdAt == request.time;
+      }
+
+      // 2r. Our Secret - Time-Locked Keepsake Boxes
+      match /secret_boxes/{boxId} {
+        allow get: if isValidId(boxId) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        allow create: if isValidId(boxId) && isRoomMember(roomId) &&
+          isValidSecretBox(incoming()) &&
+          incoming().id == boxId &&
+          incoming().creatorId == request.auth.uid &&
+          hasNoStorageToken(incoming().coverUrl) &&
+          incoming().opened == false &&
+          incoming().deleteRequestedByUid == '' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+          allow update: if isValidId(boxId) && isRoomMember(roomId) &&
+          isValidSecretBox(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().creatorId == existing().creatorId &&
+          incoming().unlockAtMs == existing().unlockAtMs &&
+          incoming().mode == existing().mode &&
+          incoming().allowBothContribute == existing().allowBothContribute &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            // Mark opened strictly once after server time reaches unlockAtMs
+            (!existing().opened &&
+              request.time.toMillis() >= existing().unlockAtMs &&
+              incoming().opened == true &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['opened', 'updatedAt'])) ||
+            // Update cover / contributors / seal state before opening (never expose Storage download tokens)
+            (!existing().opened &&
+              (existing().creatorId == request.auth.uid || existing().allowBothContribute) &&
+              (incoming().isSealed == true || existing().isSealed == false) &&
+              hasNoStorageToken(incoming().coverUrl) &&
+              incoming().contributorUids.hasAll(existing().contributorUids) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['coverUrl', 'contributorUids', 'isSealed', 'updatedAt'])) ||
+            // Deletion request / cancellation by either member
+            ((incoming().deleteRequestedByUid == request.auth.uid || incoming().deleteRequestedByUid == '') &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['deleteRequestedByUid', 'updatedAt']))
+          );
+        allow delete: if isValidId(boxId) && isRoomMember(roomId) && (
+          (!existing().isSealed && existing().creatorId == request.auth.uid) ||
+          (existing().deleteRequestedByUid != '' && existing().deleteRequestedByUid != request.auth.uid) ||
+          (existing().opened && existing().creatorId == request.auth.uid)
+        );
+
+        // Secret Letters: partner CANNOT read before unlockAtMs on server clock AND never sees drafts
+        match /letters/{letterId} {
+          allow get: if isValidId(letterId) && isRoomMember(roomId) && (
+            resource.data.authorId == request.auth.uid ||
+            (resource.data.isDraft == false && request.time.toMillis() >= resource.data.unlockAtMs)
+          );
+          allow list: if isRoomMember(roomId) && (
+            resource.data.authorId == request.auth.uid ||
+            (resource.data.isDraft == false && request.time.toMillis() >= resource.data.unlockAtMs)
+          );
+          allow create: if isValidId(letterId) && isRoomMember(roomId) &&
+            isValidSecretBoxLetter(incoming()) &&
+            incoming().id == letterId &&
+            incoming().authorId == request.auth.uid &&
+            !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.opened &&
+            incoming().unlockAtMs == get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.unlockAtMs &&
+            (get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.creatorId == request.auth.uid ||
+              get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.allowBothContribute) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time;
+          allow update: if isValidId(letterId) && isRoomMember(roomId) &&
+            existing().authorId == request.auth.uid &&
+            isValidSecretBoxLetter(incoming()) &&
+            incoming().id == existing().id &&
+            incoming().authorId == existing().authorId &&
+            incoming().unlockAtMs == existing().unlockAtMs &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.opened &&
+            (!get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.isSealed || existing().isDraft) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'title', 'body', 'isDraft', 'updatedAt']);
+          allow delete: if isValidId(letterId) && isRoomMember(roomId) &&
+            existing().authorId == request.auth.uid &&
+            !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.opened &&
+            (!get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.isSealed || existing().isDraft);
+        }
+
+        // Secret Album Photos: Storage-backed URLs gated by server time
+        match /photos/{photoId} {
+          allow get: if isValidId(photoId) && isRoomMember(roomId) && (
+            resource.data.authorId == request.auth.uid ||
+            request.time.toMillis() >= resource.data.unlockAtMs
+          );
+          allow list: if isRoomMember(roomId) && (
+            resource.data.authorId == request.auth.uid ||
+            request.time.toMillis() >= resource.data.unlockAtMs
+          );
+          allow create: if isValidId(photoId) && isRoomMember(roomId) &&
+            isValidSecretBoxPhoto(incoming()) &&
+            incoming().id == photoId &&
+            incoming().authorId == request.auth.uid &&
+            hasNoStorageToken(incoming().imageUrl) &&
+            isScopedStoragePath(incoming().storagePath, roomId, 'secret_boxes', boxId, 'photos') &&
+            !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.opened &&
+            !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.isSealed &&
+            incoming().unlockAtMs == get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.unlockAtMs &&
+            (get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.creatorId == request.auth.uid ||
+              get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.allowBothContribute) &&
+            incoming().createdAt == request.time;
+          allow update: if isValidId(photoId) && isRoomMember(roomId) &&
+            existing().authorId == request.auth.uid &&
+            !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.opened &&
+            !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.isSealed &&
+            isValidSecretBoxPhoto(incoming()) &&
+            incoming().id == existing().id &&
+            incoming().authorId == existing().authorId &&
+            incoming().imageUrl == existing().imageUrl &&
+            incoming().storagePath == existing().storagePath &&
+            incoming().unlockAtMs == existing().unlockAtMs &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'date']);
+          allow delete: if isValidId(photoId) && isRoomMember(roomId) &&
+            existing().authorId == request.auth.uid &&
+            !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.opened &&
+            !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.isSealed;
+        }
+
+        // Secret Special Song metadata (audio file stored strictly in Firebase Storage)
+        match /song/{songId} {
+          allow get: if isValidId(songId) && isRoomMember(roomId) && (
+            resource.data.authorId == request.auth.uid ||
+            request.time.toMillis() >= resource.data.unlockAtMs
+          );
+          allow list: if isRoomMember(roomId) && (
+            resource.data.authorId == request.auth.uid ||
+            request.time.toMillis() >= resource.data.unlockAtMs
+          );
+          allow create: if isValidId(songId) && isRoomMember(roomId) &&
+            isValidSecretBoxSong(incoming()) &&
+            incoming().id == songId &&
+            incoming().authorId == request.auth.uid &&
+            hasNoStorageToken(incoming().audioUrl) &&
+            hasNoStorageToken(incoming().coverUrl) &&
+            isScopedStoragePath(incoming().storagePath, roomId, 'secret_boxes', boxId, 'audio') &&
+            !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.opened &&
+            !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.isSealed &&
+            incoming().unlockAtMs == get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.unlockAtMs &&
+            (get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.creatorId == request.auth.uid ||
+              get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.allowBothContribute) &&
+            incoming().updatedAt == request.time;
+          allow update: if isValidId(songId) && isRoomMember(roomId) &&
+            existing().authorId == request.auth.uid &&
+            !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.opened &&
+            !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.isSealed &&
+            isValidSecretBoxSong(incoming()) &&
+            hasNoStorageToken(incoming().audioUrl) &&
+            hasNoStorageToken(incoming().coverUrl) &&
+            isScopedStoragePath(incoming().storagePath, roomId, 'secret_boxes', boxId, 'audio') &&
+            incoming().id == existing().id &&
+            incoming().authorId == existing().authorId &&
+            incoming().unlockAtMs == existing().unlockAtMs &&
+            incoming().updatedAt == request.time;
+          allow delete: if isValidId(songId) && isRoomMember(roomId) &&
+            existing().authorId == request.auth.uid &&
+            !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.opened &&
+            !get(/databases/$(database)/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.isSealed;
+        }
+      }
+
+      // 2s. Our Secret - Open When Envelopes
+      match /open_when/{envId} {
+        allow get: if isValidId(envId) && isRoomMember(roomId);
+        allow list: if isRoomMember(roomId);
+        allow create: if isValidId(envId) && isRoomMember(roomId) &&
+          isValidOpenWhen(incoming()) &&
+          incoming().id == envId &&
+          incoming().authorId == request.auth.uid &&
+          incoming().opened == false &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(envId) && isRoomMember(roomId) &&
+          isValidOpenWhen(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().templateKey == existing().templateKey &&
+          incoming().authorId == existing().authorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (!existing().opened &&
+              (existing().unlockAtMs == 0 || request.time.toMillis() >= existing().unlockAtMs) &&
+              incoming().opened == true &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['opened', 'updatedAt'])) ||
+            (existing().authorId == request.auth.uid && !existing().opened &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'unlockAtMs', 'updatedAt']))
+          );
+        allow delete: if isValidId(envId) && isRoomMember(roomId) && existing().authorId == request.auth.uid;
+
+        match /content/{contentId} {
+          allow get: if isValidId(contentId) && isRoomMember(roomId) && (
+            resource.data.authorId == request.auth.uid ||
+            resource.data.unlockAtMs == 0 ||
+            request.time.toMillis() >= resource.data.unlockAtMs
+          );
+          allow create: if isValidId(contentId) && isRoomMember(roomId) &&
+            isValidOpenWhenContent(incoming()) &&
+            incoming().authorId == request.auth.uid &&
+            hasNoStorageToken(incoming().imageUrl) &&
+            isScopedStoragePath(incoming().storagePath, roomId, 'open_when', envId, 'photos') &&
+            incoming().unlockAtMs == get(/databases/$(database)/documents/rooms/$(roomId)/open_when/$(envId)).data.unlockAtMs &&
+            incoming().updatedAt == request.time;
+          allow update: if isValidId(contentId) && isRoomMember(roomId) &&
+            existing().authorId == request.auth.uid &&
+            isValidOpenWhenContent(incoming()) &&
+            hasNoStorageToken(incoming().imageUrl) &&
+            isScopedStoragePath(incoming().storagePath, roomId, 'open_when', envId, 'photos') &&
+            incoming().authorId == existing().authorId &&
+            incoming().updatedAt == request.time &&
+            incoming().unlockAtMs == get(/databases/$(database)/documents/rooms/$(roomId)/open_when/$(envId)).data.unlockAtMs;
+          allow delete: if isValidId(contentId) && isRoomMember(roomId) && existing().authorId == request.auth.uid;
+        }
+      }
+    }
+  }
+}
