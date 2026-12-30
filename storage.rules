@@ -1,0 +1,64 @@
+rules_version = '2';
+
+// Firebase Storage Security Rules for LOVE DUEL - Our Secret
+// Deploy manually in Firebase Console > Storage > Rules (or Firebase CLI).
+// Note: This project uses a named Firestore database:
+//   ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny everything
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isRoomMember(roomId) {
+      return isSignedIn() &&
+        firestore.exists(/databases/ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31/documents/rooms/$(roomId)) &&
+        request.auth.uid in firestore.get(/databases/ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31/documents/rooms/$(roomId)).data.memberUids;
+    }
+
+    function isValidImage() {
+      return request.resource.size > 0 &&
+        request.resource.size <= 10 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif|heic|heif|avif)');
+    }
+
+    function isValidAudio() {
+      return request.resource.size > 0 &&
+        request.resource.size <= 20 * 1024 * 1024 &&
+        request.resource.contentType.matches('audio/.*');
+    }
+
+    // Secret Box cover images and photo album items
+    // Note: allow get (not allow read) prevents listing un-unlocked paths before reveal.
+    match /rooms/{roomId}/secret_boxes/{boxId}/photos/{fileName} {
+      allow get: if isRoomMember(roomId);
+      allow create, update: if isRoomMember(roomId) && isValidImage() &&
+        request.resource.metadata.authorId == request.auth.uid;
+      allow delete: if isRoomMember(roomId) &&
+        (!('authorId' in resource.metadata) || resource.metadata.authorId == request.auth.uid);
+    }
+
+    // Secret Box user-owned song files (MP3, M4A, AAC, WAV, OGG)
+    match /rooms/{roomId}/secret_boxes/{boxId}/audio/{fileName} {
+      allow get: if isRoomMember(roomId);
+      allow create, update: if isRoomMember(roomId) && isValidAudio() &&
+        request.resource.metadata.authorId == request.auth.uid;
+      allow delete: if isRoomMember(roomId) &&
+        (!('authorId' in resource.metadata) || resource.metadata.authorId == request.auth.uid);
+    }
+
+    // Open When envelope optional photos
+    match /rooms/{roomId}/open_when/{envId}/photos/{fileName} {
+      allow get: if isRoomMember(roomId);
+      allow create, update: if isRoomMember(roomId) && isValidImage() &&
+        request.resource.metadata.authorId == request.auth.uid;
+      allow delete: if isRoomMember(roomId) &&
+        (!('authorId' in resource.metadata) || resource.metadata.authorId == request.auth.uid);
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "LOVE DUEL",
+  "description": "Two Hearts. One Game. A romantic real-time multiplayer game, daily surprises, Love AI, private world, chat, and voice calls for couples.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

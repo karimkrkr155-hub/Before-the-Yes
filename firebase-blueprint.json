@@ -1,0 +1,492 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile owned strictly by the user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "avatar": { "type": "string", "maxLength": 500 },
+        "language": { "type": "string", "enum": ["ar", "en"] },
+        "currentRoomId": { "type": "string", "maxLength": 12 },
+        "relationshipStartDate": { "type": "string", "maxLength": 20 },
+        "privacyShareAiContext": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "avatar", "language", "currentRoomId", "relationshipStartDate", "privacyShareAiContext", "createdAt", "updatedAt"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Private 2-player room keyed by a 6-character code.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[A-Z0-9]{6}$" },
+        "code": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[A-Z0-9]{6}$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "creatorId": { "type": "string", "maxLength": 128 },
+        "partnerId": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array" },
+        "status": { "type": "string", "enum": ["waiting", "active", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "code", "name", "creatorId", "partnerId", "memberUids", "status", "createdAt", "updatedAt"]
+    },
+    "RoomMember": {
+      "title": "RoomMember",
+      "description": "Non-PII presence and score snapshot for a room member.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "avatar": { "type": "string", "maxLength": 500 },
+        "online": { "type": "boolean" },
+        "typing": { "type": "boolean" },
+        "totalPoints": { "type": "number" },
+        "wins": { "type": "number" },
+        "level": { "type": "number" },
+        "role": { "type": "string", "enum": ["host", "partner"] },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "avatar", "online", "typing", "totalPoints", "wins", "level", "role", "joinedAt", "updatedAt"]
+    },
+    "GameSession": {
+      "title": "GameSession",
+      "description": "Live multiplayer game session inside a room.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "gameType": { "type": "string", "enum": ["know_each_other", "read_my_mind", "secret_choice", "what_if", "guess_emoji", "draw_guess", "memory_challenge", "who_is_more", "voice_guess", "quick_challenge"] },
+        "category": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["active", "revealed", "completed"] },
+        "hostId": { "type": "string", "maxLength": 128 },
+        "roundIndex": { "type": "number" },
+        "totalRounds": { "type": "number" },
+        "promptText": { "type": "string", "maxLength": 500 },
+        "promptOptions": { "type": "array" },
+        "clueText": { "type": "string", "maxLength": 300 },
+        "drawingData": { "type": "string", "maxLength": 120000 },
+        "audioClue": { "type": "string", "maxLength": 250000 },
+        "submittedUids": { "type": "array" },
+        "revealedP1Uid": { "type": "string", "maxLength": 128 },
+        "revealedP1Answer": { "type": "string", "maxLength": 400 },
+        "revealedP2Uid": { "type": "string", "maxLength": 128 },
+        "revealedP2Answer": { "type": "string", "maxLength": 400 },
+        "matchPercent": { "type": "number" },
+        "p1RoundPoints": { "type": "number" },
+        "p2RoundPoints": { "type": "number" },
+        "winnerUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "gameType", "category", "status", "hostId", "roundIndex", "totalRounds", "promptText", "promptOptions", "clueText", "drawingData", "audioClue", "submittedUids", "revealedP1Uid", "revealedP1Answer", "revealedP2Uid", "revealedP2Answer", "matchPercent", "p1RoundPoints", "p2RoundPoints", "winnerUid", "createdAt", "updatedAt"]
+    },
+    "PrivateAnswer": {
+      "title": "PrivateAnswer",
+      "description": "Secret answer hidden from the partner until both players submit and session is revealed.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "answer": { "type": "string", "maxLength": 400 },
+        "commitment": { "type": "string", "maxLength": 128 },
+        "targetGuess": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "answer", "commitment", "targetGuess", "createdAt", "updatedAt"]
+    },
+    "ScoreEntry": {
+      "title": "ScoreEntry",
+      "description": "Completed round score record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "gameType": { "type": "string", "maxLength": 40 },
+        "p1Uid": { "type": "string", "maxLength": 128 },
+        "p1Score": { "type": "number" },
+        "p2Uid": { "type": "string", "maxLength": 128 },
+        "p2Score": { "type": "number" },
+        "winnerUid": { "type": "string", "maxLength": 128 },
+        "matchPercent": { "type": "number" },
+        "summary": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "gameType", "p1Uid", "p1Score", "p2Uid", "p2Score", "winnerUid", "matchPercent", "summary", "createdAt"]
+    },
+    "CustomQuestion": {
+      "title": "CustomQuestion",
+      "description": "Couple-created custom question.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "creatorId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "maxLength": 40 },
+        "text": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "options": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "creatorId", "category", "text", "options", "createdAt"]
+    },
+    "DailySurprise": {
+      "title": "DailySurprise",
+      "description": "Daily surprise card keyed by Cairo date YYYY-MM-DD.",
+      "type": "object",
+      "properties": {
+        "dayKey": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "kind": { "type": "string", "maxLength": 40 },
+        "titleAr": { "type": "string", "maxLength": 120 },
+        "titleEn": { "type": "string", "maxLength": 120 },
+        "promptAr": { "type": "string", "maxLength": 400 },
+        "promptEn": { "type": "string", "maxLength": 400 },
+        "rewardPoints": { "type": "number" },
+        "claimedByUids": { "type": "array" },
+        "secretNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dayKey", "kind", "titleAr", "titleEn", "promptAr", "promptEn", "rewardPoints", "claimedByUids", "secretNote", "createdAt", "updatedAt"]
+    },
+    "SurpriseHistory": {
+      "title": "SurpriseHistory",
+      "description": "Log of claimed daily surprises.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "dayKey": { "type": "string", "maxLength": 10 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "titleAr": { "type": "string", "maxLength": 120 },
+        "titleEn": { "type": "string", "maxLength": 120 },
+        "rewardPoints": { "type": "number" },
+        "response": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "dayKey", "userId", "titleAr", "titleEn", "rewardPoints", "response", "createdAt"]
+    },
+    "LoveAiMessage": {
+      "title": "LoveAiMessage",
+      "description": "Private Love AI message visible only to its owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "style": { "type": "string", "enum": ["romantic", "funny", "spontaneous", "smart"] },
+        "content": { "type": "string", "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "role", "style", "content", "createdAt"]
+    },
+    "PrivateWorld": {
+      "title": "PrivateWorld",
+      "description": "Shared virtual home and island state for the couple.",
+      "type": "object",
+      "properties": {
+        "homeUnlockedRooms": { "type": "array" },
+        "homeDecorTheme": { "type": "string", "maxLength": 40 },
+        "homeFurnitureIds": { "type": "array" },
+        "islandUnlockedZones": { "type": "array" },
+        "sharedPoints": { "type": "number" },
+        "streakDays": { "type": "number" },
+        "lastSurpriseDay": { "type": "string", "maxLength": 10 },
+        "relationshipStartDate": { "type": "string", "maxLength": 20 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["homeUnlockedRooms", "homeDecorTheme", "homeFurnitureIds", "islandUnlockedZones", "sharedPoints", "streakDays", "lastSurpriseDay", "relationshipStartDate", "updatedAt"]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "Shared memory in the Memory Museum.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "date": { "type": "string", "maxLength": 20 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "imageUrl": { "type": "string", "maxLength": 600 },
+        "category": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "title", "date", "description", "imageUrl", "category", "createdAt"]
+    },
+    "FutureMessageMeta": {
+      "title": "FutureMessageMeta",
+      "description": "Time-locked future message metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "unlockAtMs": { "type": "number" },
+        "opened": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "recipientUid", "title", "unlockAtMs", "opened", "createdAt", "updatedAt"]
+    },
+    "FutureMessageSecret": {
+      "title": "FutureMessageSecret",
+      "description": "Time-locked letter body unreadable by recipient until unlockAtMs passes.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "maxLength": 128 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "unlockAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "recipientUid", "body", "unlockAtMs", "createdAt"]
+    },
+    "CalendarEvent": {
+      "title": "CalendarEvent",
+      "description": "Couple calendar milestone or reminder.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "date": { "type": "string", "maxLength": 20 },
+        "kind": { "type": "string", "enum": ["anniversary", "birthday", "date", "milestone"] },
+        "note": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "title", "date", "kind", "note", "createdAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Live room text chat message.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 60 },
+        "senderAvatar": { "type": "string", "maxLength": 500 },
+        "text": { "type": "string", "maxLength": 1500 },
+        "imageUrl": { "type": "string", "maxLength": 600 },
+        "sticker": { "type": "string", "maxLength": 40 },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToText": { "type": "string", "maxLength": 200 },
+        "reaction": { "type": "string", "maxLength": 20 },
+        "readByUids": { "type": "array" },
+        "deletedForUids": { "type": "array" },
+        "deletedForAll": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderId", "senderName", "senderAvatar", "text", "imageUrl", "sticker", "replyToId", "replyToText", "reaction", "readByUids", "deletedForUids", "deletedForAll", "createdAt", "updatedAt"]
+    },
+    "VoiceCall": {
+      "title": "VoiceCall",
+      "description": "WebRTC voice call signaling document for 2 room members.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "callerId": { "type": "string", "maxLength": 128 },
+        "callerName": { "type": "string", "maxLength": 60 },
+        "callerAvatar": { "type": "string", "maxLength": 500 },
+        "calleeId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["ringing", "active", "rejected", "ended", "busy", "missed"] },
+        "offerSdp": { "type": "string", "maxLength": 40000 },
+        "answerSdp": { "type": "string", "maxLength": 40000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "callerId", "callerName", "callerAvatar", "calleeId", "status", "offerSdp", "answerSdp", "createdAt", "updatedAt"]
+    },
+    "CallSignal": {
+      "title": "CallSignal",
+      "description": "WebRTC ICE candidate exchange entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "callId": { "type": "string", "maxLength": 128 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["caller", "callee"] },
+        "candidateJson": { "type": "string", "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "callId", "senderId", "role", "candidateJson", "createdAt"]
+    },
+    "Achievement": {
+      "title": "Achievement",
+      "description": "Unlocked couple achievement.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "key": { "type": "string", "maxLength": 60 },
+        "titleAr": { "type": "string", "maxLength": 120 },
+        "titleEn": { "type": "string", "maxLength": 120 },
+        "unlockedByUid": { "type": "string", "maxLength": 128 },
+        "rewardPoints": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "key", "titleAr", "titleEn", "unlockedByUid", "rewardPoints", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Targeted in-app notification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "kind": { "type": "string", "maxLength": 40 },
+        "titleAr": { "type": "string", "maxLength": 120 },
+        "titleEn": { "type": "string", "maxLength": 120 },
+        "bodyAr": { "type": "string", "maxLength": 300 },
+        "bodyEn": { "type": "string", "maxLength": 300 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "targetUid", "kind", "titleAr", "titleEn", "bodyAr", "bodyEn", "read", "createdAt"]
+    },
+    "SecretBox": {
+      "title": "SecretBox",
+      "description": "Metadata for an Our Secret time-locked keepsake box visible to both room members.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 400 },
+        "creatorId": { "type": "string", "maxLength": 128 },
+        "unlockAtMs": { "type": "number" },
+        "coverUrl": { "type": "string", "maxLength": 800 },
+        "themeId": { "type": "string", "maxLength": 40 },
+        "mode": { "type": "string", "enum": ["single", "mutual"] },
+        "allowBothContribute": { "type": "boolean" },
+        "contributorUids": { "type": "array" },
+        "isSealed": { "type": "boolean" },
+        "opened": { "type": "boolean" },
+        "deleteRequestedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "description", "creatorId", "unlockAtMs", "coverUrl", "themeId", "mode", "allowBothContribute", "contributorUids", "isSealed", "opened", "deleteRequestedByUid", "createdAt", "updatedAt"]
+    },
+    "SecretBoxLetter": {
+      "title": "SecretBoxLetter",
+      "description": "Time-locked love letter unreadable by partner until submitted and unlockAtMs passes on server clock.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "maxLength": 120 },
+        "body": { "type": "string", "maxLength": 8000 },
+        "isDraft": { "type": "boolean" },
+        "unlockAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "authorName", "title", "body", "isDraft", "unlockAtMs", "createdAt", "updatedAt"]
+    },
+    "SecretBoxPhoto": {
+      "title": "SecretBoxPhoto",
+      "description": "Photo album entry pointing to a Firebase Storage object.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "storagePath": { "type": "string", "maxLength": 400 },
+        "caption": { "type": "string", "maxLength": 300 },
+        "date": { "type": "string", "maxLength": 20 },
+        "unlockAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "imageUrl", "storagePath", "caption", "date", "unlockAtMs", "createdAt"]
+    },
+    "SecretBoxSong": {
+      "title": "SecretBoxSong",
+      "description": "Metadata for a user-uploaded audio song stored in Firebase Storage.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "audioUrl": { "type": "string", "maxLength": 1000 },
+        "storagePath": { "type": "string", "maxLength": 400 },
+        "title": { "type": "string", "maxLength": 120 },
+        "artist": { "type": "string", "maxLength": 120 },
+        "coverUrl": { "type": "string", "maxLength": 1000 },
+        "durationSec": { "type": "number" },
+        "unlockAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "audioUrl", "storagePath", "title", "artist", "coverUrl", "durationSec", "unlockAtMs", "updatedAt"]
+    },
+    "SecretBoxThemeUnlock": {
+      "title": "SecretBoxThemeUnlock",
+      "description": "Unlocked Our Secret box theme purchased with shared room points.",
+      "type": "object",
+      "properties": {
+        "themeId": { "type": "string", "maxLength": 40 },
+        "unlockedByUid": { "type": "string", "maxLength": 128 },
+        "cost": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["themeId", "unlockedByUid", "cost", "createdAt"]
+    },
+    "OpenWhenEnvelope": {
+      "title": "OpenWhenEnvelope",
+      "description": "Metadata for an Open When envelope message.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "templateKey": { "type": "string", "enum": ["sad", "miss_me", "happy", "encouragement", "miss_each_other", "birthday", "anniversary"] },
+        "title": { "type": "string", "maxLength": 120 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "unlockAtMs": { "type": "number" },
+        "opened": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "templateKey", "title", "authorId", "unlockAtMs", "opened", "createdAt", "updatedAt"]
+    },
+    "OpenWhenContent": {
+      "title": "OpenWhenContent",
+      "description": "Secret body and optional photo for an Open When envelope.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "maxLength": 128 },
+        "body": { "type": "string", "maxLength": 6000 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "storagePath": { "type": "string", "maxLength": 400 },
+        "unlockAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "body", "imageUrl", "storagePath", "unlockAtMs", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": "UserProfile", "description": "Owner-only user account profile." },
+    "/rooms/{roomId}": { "schema": "Room", "description": "Private 2-player room keyed by 6-char code." },
+    "/rooms/{roomId}/members/{memberUid}": { "schema": "RoomMember", "description": "Presence and score profile for each room member." },
+    "/rooms/{roomId}/game_sessions/{sessionId}": { "schema": "GameSession", "description": "Live game sessions." },
+    "/rooms/{roomId}/game_sessions/{sessionId}/private_answers/{userId}": { "schema": "PrivateAnswer", "description": "Secret answers locked until both submit." },
+    "/rooms/{roomId}/scores/{scoreId}": { "schema": "ScoreEntry", "description": "Completed round score history." },
+    "/rooms/{roomId}/custom_questions/{questionId}": { "schema": "CustomQuestion", "description": "Couple custom questions." },
+    "/rooms/{roomId}/daily_surprises/{dayKey}": { "schema": "DailySurprise", "description": "Daily surprises by Cairo date." },
+    "/rooms/{roomId}/surprise_history/{historyId}": { "schema": "SurpriseHistory", "description": "History of claimed daily surprises." },
+    "/rooms/{roomId}/love_ai_conversations/{msgId}": { "schema": "LoveAiMessage", "description": "Owner-private Love AI conversations." },
+    "/rooms/{roomId}/private_world/{worldDocId}": { "schema": "PrivateWorld", "description": "Shared virtual home and island progress." },
+    "/rooms/{roomId}/memories/{memoryId}": { "schema": "MemoryItem", "description": "Memory Museum items." },
+    "/rooms/{roomId}/future_messages/{messageId}": { "schema": "FutureMessageMeta", "description": "Time-locked future letter metadata." },
+    "/rooms/{roomId}/future_messages/{messageId}/content/{contentId}": { "schema": "FutureMessageSecret", "description": "Time-locked letter body." },
+    "/rooms/{roomId}/calendar_events/{eventId}": { "schema": "CalendarEvent", "description": "Couple calendar events." },
+    "/rooms/{roomId}/chat_messages/{msgId}": { "schema": "ChatMessage", "description": "Live text chat messages." },
+    "/rooms/{roomId}/voice_calls/{callId}": { "schema": "VoiceCall", "description": "WebRTC voice call signaling." },
+    "/rooms/{roomId}/call_signals/{signalId}": { "schema": "CallSignal", "description": "WebRTC ICE candidates." },
+    "/rooms/{roomId}/achievements/{achId}": { "schema": "Achievement", "description": "Couple achievements." },
+    "/rooms/{roomId}/notifications/{notifId}": { "schema": "Notification", "description": "Targeted room notifications." },
+    "/rooms/{roomId}/secret_boxes/{boxId}": { "schema": "SecretBox", "description": "Our Secret time-locked box metadata." },
+    "/rooms/{roomId}/secret_boxes/{boxId}/letters/{letterId}": { "schema": "SecretBoxLetter", "description": "Secret love letters gated by server time." },
+    "/rooms/{roomId}/secret_boxes/{boxId}/photos/{photoId}": { "schema": "SecretBoxPhoto", "description": "Secret box Polaroid photo metadata pointing to Storage." },
+    "/rooms/{roomId}/secret_boxes/{boxId}/song/{songId}": { "schema": "SecretBoxSong", "description": "Secret box song metadata pointing to Storage." },
+    "/rooms/{roomId}/secret_box_themes/{themeId}": { "schema": "SecretBoxThemeUnlock", "description": "Unlocked Secret Box theme designs." },
+    "/rooms/{roomId}/open_when/{envId}": { "schema": "OpenWhenEnvelope", "description": "Open When envelope metadata." },
+    "/rooms/{roomId}/open_when/{envId}/content/{contentId}": { "schema": "OpenWhenContent", "description": "Open When secret letter body and optional photo." }
+  }
+}
