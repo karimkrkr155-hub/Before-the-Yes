@@ -130,7 +130,7 @@ export function sanitizeImageUrl(url: string): string {
   if (trimmed.startsWith('/src/assets/')) return trimmed;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
+    if (parsed.protocol === 'https:') return parsed.toString();
     return '';
   } catch {
     return '';
@@ -211,15 +211,18 @@ export function validateUploadFile(
   const lowerName = (file.name || '').toLowerCase();
   const mime = (file.type || '').toLowerCase();
   if (kind === 'image') {
-    const allowedExt = /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(lowerName);
-    const allowedMime = mime.startsWith('image/');
-    if (!allowedMime && !allowedExt) return { ok: false, reason: 'type' };
+    if (/\.(svgz?)$/i.test(lowerName) || mime === 'image/svg+xml') {
+      return { ok: false, reason: 'type' };
+    }
+    const allowedExt = /\.(jpe?g|png|webp|gif|heic|heif|avif)$/i.test(lowerName);
+    const allowedMime = /^image\/(jpeg|jpg|png|webp|gif|heic|heif|avif)$/i.test(mime);
+    if (mime ? !allowedMime : !allowedExt) return { ok: false, reason: 'type' };
     if (file.size <= 0 || file.size > 10 * 1024 * 1024) return { ok: false, reason: 'size' };
     return { ok: true };
   }
   const allowedExt = /\.(mp3|m4a|aac|wav|ogg|webm)$/i.test(lowerName);
-  const allowedMime = mime.startsWith('audio/');
-  if (!allowedMime && !allowedExt) return { ok: false, reason: 'type' };
+  const allowedMime = /^audio\/(mpeg|mp3|mp4|x-m4a|m4a|aac|wav|x-wav|ogg|webm)$/i.test(mime);
+  if (mime ? !allowedMime : !allowedExt) return { ok: false, reason: 'type' };
   if (file.size <= 0 || file.size > 20 * 1024 * 1024) return { ok: false, reason: 'size' };
   return { ok: true };
 }

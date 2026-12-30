@@ -228,6 +228,7 @@ export function OurSecretPanel({
   // Open When Envelopes state
   const [envelopes, setEnvelopes] = useState<OpenWhenEnvelope[]>([]);
   const [activeTemplate, setActiveTemplate] = useState<OpenWhenTemplateKey | null>(null);
+  const [owDraftId, setOwDraftId] = useState('');
   const [owTitle, setOwTitle] = useState('');
   const [owBody, setOwBody] = useState('');
   const [owUnlockAt, setOwUnlockAt] = useState('');
@@ -875,7 +876,9 @@ export function OurSecretPanel({
     }
     setOwUploading(true);
     try {
-      const path = `rooms/${roomId}/open_when/${activeTemplate}/photos/${makeId('ow')}_${sanitizeStorageFileName(file.name)}`;
+      const draftId = owDraftId || makeId('ow');
+      if (!owDraftId) setOwDraftId(draftId);
+      const path = `rooms/${roomId}/open_when/${draftId}/photos/${makeId('img')}_${sanitizeStorageFileName(file.name)}`;
       const url = await uploadFileToStorage(file, path);
       setOwImageUrl(url);
       setOwStoragePath(path);
@@ -893,7 +896,7 @@ export function OurSecretPanel({
     const tpl = OPEN_WHEN_TEMPLATES.find((t) => t.key === activeTemplate);
     if (!tpl) return;
     const unlockAtMs = owUnlockAt ? new Date(owUnlockAt).getTime() : 0;
-    const id = makeId('ow');
+    const id = owDraftId || makeId('ow');
     try {
       await setDoc(doc(db, 'rooms', roomId, 'open_when', id), {
         id,
@@ -924,6 +927,7 @@ export function OurSecretPanel({
         );
       }
       setActiveTemplate(null);
+      setOwDraftId('');
       setOwTitle('');
       setOwBody('');
       setOwUnlockAt('');
@@ -1717,7 +1721,7 @@ export function OurSecretPanel({
                         type="file"
                         accept="image/*"
                         className="sr-only"
-                        disabled={selectedBox.isSealed || photoUploadingPct !== null}
+                        disabled={selectedBox.isSealed || selectedBox.opened || photoUploadingPct !== null}
                         onChange={(e) => handlePhotoUpload(e.target.files?.[0])}
                       />
                     </label>
@@ -1747,7 +1751,7 @@ export function OurSecretPanel({
                                 >
                                   {isAr ? 'تعيين غلاف' : 'Set cover'}
                                 </button>
-                                {!selectedBox.isSealed && ph.authorId === currentUid && (
+                                {!selectedBox.isSealed && !selectedBox.opened && ph.authorId === currentUid && (
                                   <button
                                     type="button"
                                     onClick={() => handleDeletePhoto(ph)}
@@ -1816,7 +1820,7 @@ export function OurSecretPanel({
                       type="file"
                       accept=".mp3,.m4a,.aac,.wav,.ogg,audio/mpeg,audio/mp4,audio/aac,audio/x-m4a"
                       className="sr-only"
-                      disabled={selectedBox.isSealed || songUploadingPct !== null}
+                      disabled={selectedBox.isSealed || selectedBox.opened || songUploadingPct !== null}
                       onChange={(e) => handleSongUpload(e.target.files?.[0])}
                     />
                   </label>
@@ -1904,6 +1908,7 @@ export function OurSecretPanel({
                       type="button"
                       onClick={() => {
                         setActiveTemplate(tpl.key);
+                        setOwDraftId(makeId('ow'));
                         setOwTitle(isAr ? tpl.titleAr : tpl.titleEn);
                         setOwBody('');
                         setOwUnlockAt('');
@@ -1925,7 +1930,7 @@ export function OurSecretPanel({
             <form onSubmit={saveOpenWhen} className="bg-[#180F28] border border-[#4D3475] rounded-2xl p-6 space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-lg font-bold text-white">{owTitle}</h3>
-                <button type="button" onClick={() => setActiveTemplate(null)} className="text-[#B8A5CC] hover:text-white cursor-pointer">
+                <button type="button" onClick={() => { setActiveTemplate(null); setOwDraftId(''); }} className="text-[#B8A5CC] hover:text-white cursor-pointer">
                   <X className="w-5 h-5" />
                 </button>
               </div>

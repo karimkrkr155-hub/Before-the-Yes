@@ -1,9 +1,17 @@
 rules_version = '2';
 
 // Firebase Storage Security Rules for LOVE DUEL - Our Secret
-// Deploy manually in Firebase Console > Storage > Rules (or Firebase CLI).
-// Note: This project uses a named Firestore database:
+// Deploy manually in Firebase Console > Storage > Rules (or via Firebase CLI).
+// Named Firestore database used by this project:
 //   ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31
+//
+// IMPORTANT ARCHITECTURE NOTE:
+// These rules enforce room membership, author identity, MIME/size limits, and server-time unlock
+// checks via firestore.get() on direct Firebase Storage SDK/REST reads. However, Firebase Storage
+// download URLs produced by getDownloadURL() contain a long-lived bearer token that bypasses
+// Storage rules for anyone who obtains that URL. Firestore rules withhold those URLs until
+// unlockAtMs passes on the server clock. For strict zero-token file delivery across untrusted
+// URLs, migrate file serving to a signed-URL Cloud Function or private server proxy.
 service firebase.storage {
   match /b/{bucket}/o {
     // Default deny everything
@@ -21,44 +29,85 @@ service firebase.storage {
         request.auth.uid in firestore.get(/databases/ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31/documents/rooms/$(roomId)).data.memberUids;
     }
 
-    function isValidImage() {
-      return request.resource.size > 0 &&
-        request.resource.size <= 10 * 1024 * 1024 &&
-        request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif|heic|heif|avif)');
+    function isBoxUnlocked(roomId, boxId) {
+      return firestore.exists(/databases/ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31/documents/rooms/$(roomId)/secret_boxes/$(boxId)) &&
+        request.time.toMillis() >= firestore.get(/databases/ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.unlockAtMs;
     }
 
-    function isValidAudio() {
+    function isBoxMutable(roomId, boxId) {
+      return firestore.exists(/databases/ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31/documents/rooms/$(roomId)/secret_boxes/$(boxId)) &&
+        !firestore.get(/databases/ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.isSealed &&
+        !firestore.get(/databases/ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.opened &&
+        (firestore.get(/databases/ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.creatorId == request.auth.uid ||
+          firestore.get(/databases/ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31/documents/rooms/$(roomId)/secret_boxes/$(boxId)).data.allowBothContribute);
+    }
+
+    function isOpenWhenUnlocked(roomId, envId) {
+      return firestore.exists(/databases/ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31/documents/rooms/$(roomId)/open_when/$(envId)) && (
+        firestore.get(/databases/ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31/documents/rooms/$(roomId)/open_when/$(envId)).data.unlockAtMs == 0 ||
+        request.time.toMillis() >= firestore.get(/databases/ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31/documents/rooms/$(roomId)/open_when/$(envId)).data.unlockAtMs
+      );
+    }
+
+    function isValidImage(fileName) {
+      return request.resource.size > 0 &&
+        request.resource.size <= 10 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif|heic|heif|avif)') &&
+        fileName.matches('.*\\.(jpe?g|png|webp|gif|heic|heif|avif|JPE?G|PNG|WEBP|GIF|HEIC|HEIF|AVIF)$');
+    }
+
+    function isValidAudio(fileName) {
       return request.resource.size > 0 &&
         request.resource.size <= 20 * 1024 * 1024 &&
-        request.resource.contentType.matches('audio/.*');
+        request.resource.contentType.matches('audio/(mpeg|mp3|mp4|x-m4a|m4a|aac|wav|x-wav|ogg|webm)') &&
+        fileName.matches('.*\\.(mp3|m4a|aac|wav|ogg|webm|MP3|M4A|AAC|WAV|OGG|WEBM)$');
     }
 
     // Secret Box cover images and photo album items
-    // Note: allow get (not allow read) prevents listing un-unlocked paths before reveal.
+    // Uses allow get (never allow list) and enforces server-time unlock on non-cover album photos.
     match /rooms/{roomId}/secret_boxes/{boxId}/photos/{fileName} {
-      allow get: if isRoomMember(roomId);
-      allow create, update: if isRoomMember(roomId) && isValidImage() &&
-        request.resource.metadata.authorId == request.auth.uid;
+      allow get: if isRoomMember(roomId) && (
+        boxId == 'covers' ||
+        resource.metadata.authorId == request.auth.uid ||
+        isBoxUnlocked(roomId, boxId)
+      );
+      allow create: if isRoomMember(roomId) &&
+        isValidImage(fileName) &&
+        request.resource.metadata.authorId == request.auth.uid &&
+        (boxId == 'covers' || isBoxMutable(roomId, boxId));
       allow delete: if isRoomMember(roomId) &&
-        (!('authorId' in resource.metadata) || resource.metadata.authorId == request.auth.uid);
+        resource.metadata.authorId == request.auth.uid &&
+        (boxId == 'covers' || isBoxMutable(roomId, boxId));
     }
 
-    // Secret Box user-owned song files (MP3, M4A, AAC, WAV, OGG)
+    // Secret Box user-owned song files (MP3, M4A, AAC, WAV, OGG, WebM)
     match /rooms/{roomId}/secret_boxes/{boxId}/audio/{fileName} {
-      allow get: if isRoomMember(roomId);
-      allow create, update: if isRoomMember(roomId) && isValidAudio() &&
-        request.resource.metadata.authorId == request.auth.uid;
+      allow get: if isRoomMember(roomId) && (
+        resource.metadata.authorId == request.auth.uid ||
+        isBoxUnlocked(roomId, boxId)
+      );
+      allow create: if isRoomMember(roomId) &&
+        isValidAudio(fileName) &&
+        request.resource.metadata.authorId == request.auth.uid &&
+        isBoxMutable(roomId, boxId);
       allow delete: if isRoomMember(roomId) &&
-        (!('authorId' in resource.metadata) || resource.metadata.authorId == request.auth.uid);
+        resource.metadata.authorId == request.auth.uid &&
+        isBoxMutable(roomId, boxId);
     }
 
-    // Open When envelope optional photos
+    // Open When envelope optional photos (locked until envelope unlockAtMs on server clock)
     match /rooms/{roomId}/open_when/{envId}/photos/{fileName} {
-      allow get: if isRoomMember(roomId);
-      allow create, update: if isRoomMember(roomId) && isValidImage() &&
-        request.resource.metadata.authorId == request.auth.uid;
+      allow get: if isRoomMember(roomId) && (
+        resource.metadata.authorId == request.auth.uid ||
+        isOpenWhenUnlocked(roomId, envId)
+      );
+      allow create: if isRoomMember(roomId) &&
+        isValidImage(fileName) &&
+        request.resource.metadata.authorId == request.auth.uid &&
+        (!firestore.exists(/databases/ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31/documents/rooms/$(roomId)/open_when/$(envId)) ||
+          firestore.get(/databases/ai-studio-c8de92b6-6cec-4d45-812c-a3afd2ae1b31/documents/rooms/$(roomId)/open_when/$(envId)).data.authorId == request.auth.uid);
       allow delete: if isRoomMember(roomId) &&
-        (!('authorId' in resource.metadata) || resource.metadata.authorId == request.auth.uid);
+        resource.metadata.authorId == request.auth.uid;
     }
   }
 }

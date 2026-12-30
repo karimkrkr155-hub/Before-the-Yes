@@ -231,7 +231,10 @@ export function ChatVoicePanel({ lang, roomId, currentUid, members, compact = fa
   async function createPeerConnection(callId: string, role: 'caller' | 'callee') {
     let iceServers: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
     try {
-      const res = await apiFetch('/api/turn-credentials', { method: 'POST' });
+      const res = await apiFetch('/api/turn-credentials', {
+        method: 'POST',
+        body: JSON.stringify({ roomId }),
+      });
       if (res.ok) {
         const data = await res.json();
         iceServers = data.iceServers || iceServers;

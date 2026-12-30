@@ -7,9 +7,9 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
-  updateDoc,
 } from 'firebase/firestore';
 import {
   ArrowLeft,
@@ -36,7 +36,7 @@ import type {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { apiFetch } from '../lib/apiClient';
 import { GAME_MODES, PROMPT_BANK, QUESTION_CATEGORIES } from '../data/content';
-import { computeLevel, makeId, scoreRound } from '../utils/gameLogic';
+import { computeLevel, makeId } from '../utils/gameLogic';
 import { fireHeartConfetti, playSoftChime } from '../utils/celebrate';
 
 interface GamesPanelProps {
@@ -256,6 +256,7 @@ export function GamesPanel({ lang, roomId, currentUid, members, onPointsAwarded 
     e.preventDefault();
     if (!activeSession) return;
     setSubmitting(true);
+    setFeedback('');
     try {
       let drawingData = activeSession.drawingData;
       if (activeSession.gameType === 'draw_guess' && canvasRef.current) {
@@ -265,41 +266,68 @@ export function GamesPanel({ lang, roomId, currentUid, members, onPointsAwarded 
       const secretPhrase = answerText.trim().slice(0, 400);
       if (!secretPhrase) {
         setFeedback(isAr ? 'اكتب الكلمة السرية أولًا.' : 'Enter the secret word first.');
-        setSubmitting(false);
         return;
       }
 
-      // Lock host's secret phrase in private_answers
+      // Server-side cryptographic commitment bound to room + session + uid
       const commitmentRes = await apiFetch('/api/commitment', {
         method: 'POST',
-        body: JSON.stringify({ sessionId: activeSession.sessionId, userId: currentUid, answer: secretPhrase }),
+        body: JSON.stringify({
+          roomId,
+          sessionId: activeSession.sessionId,
+          userId: currentUid,
+          answer: secretPhrase,
+        }),
       });
-      const { commitment = '' } = commitmentRes.ok ? await commitmentRes.json() : {};
+      if (!commitmentRes.ok) {
+        const errData = await commitmentRes.json().catch(() => ({}));
+        setFeedback(
+          errData?.error ||
+            (isAr ? 'تعذر تأمين الإجابة عبر الخادم. أعد المحاولة.' : 'Could not secure your clue on the server. Please retry.')
+        );
+        return;
+      }
+      const { commitment = '' } = await commitmentRes.json();
 
-      await setDoc(
-        doc(db, 'rooms', roomId, 'game_sessions', activeSession.sessionId, 'private_answers', currentUid),
-        {
+      const sessionRef = doc(db, 'rooms', roomId, 'game_sessions', activeSession.sessionId);
+      const ansRef = doc(db, 'rooms', roomId, 'game_sessions', activeSession.sessionId, 'private_answers', currentUid);
+
+      await runTransaction(db, async (tx) => {
+        const sSnap = await tx.get(sessionRef);
+        if (!sSnap.exists()) throw new Error(isAr ? 'الجولة غير موجودة.' : 'Session not found.');
+        const sData = sSnap.data() as GameSession;
+        if (sData.status !== 'active') throw new Error(isAr ? 'انتهت هذه الجولة بالفعل.' : 'Round already revealed.');
+        if (sData.hostId !== currentUid) throw new Error(isAr ? 'فقط منشئ الجولة يرسل التلميح.' : 'Only the host can set the clue.');
+        if (sData.submittedUids.includes(currentUid)) {
+          throw new Error(isAr ? 'تم إرسال التلميح بالفعل ولا يمكن تعديله.' : 'Clue already locked.');
+        }
+        const aSnap = await tx.get(ansRef);
+        if (aSnap.exists()) {
+          throw new Error(isAr ? 'تم قفل إجابتك مسبقًا.' : 'Answer already locked.');
+        }
+
+        tx.set(ansRef, {
           userId: currentUid,
           answer: secretPhrase,
           commitment: String(commitment).slice(0, 128),
           targetGuess: '',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        }
-      );
+        });
 
-      await updateDoc(doc(db, 'rooms', roomId, 'game_sessions', activeSession.sessionId), {
-        clueText: clueInput.trim().slice(0, 300),
-        drawingData: drawingData.slice(0, 120000),
-        audioClue: audioDataUrl.slice(0, 240000),
-        submittedUids: [currentUid],
-        updatedAt: serverTimestamp(),
+        tx.update(sessionRef, {
+          clueText: clueInput.trim().slice(0, 300),
+          drawingData: drawingData.slice(0, 120000),
+          audioClue: audioDataUrl.slice(0, 240000),
+          submittedUids: Array.from(new Set([...sData.submittedUids, currentUid])).slice(0, 2),
+          updatedAt: serverTimestamp(),
+        });
       });
 
       playSoftChime('send');
       setFeedback(isAr ? 'تم إرسال التلميح! بانتظار تخمين شريكك.' : 'Clue sent! Waiting for your partner to guess.');
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Error');
+      setFeedback(err instanceof Error ? err.message : isAr ? 'حدث خطأ أثناء الإرسال.' : 'Error sending clue.');
     } finally {
       setSubmitting(false);
     }
@@ -316,152 +344,186 @@ export function GamesPanel({ lang, roomId, currentUid, members, onPointsAwarded 
     setSubmitting(true);
     setFeedback('');
     try {
-      // Server-side cryptographic commitment hash
+      // Server-side cryptographic commitment hash bound to room + session + uid
       const commitRes = await apiFetch('/api/commitment', {
         method: 'POST',
         body: JSON.stringify({
+          roomId,
           sessionId: activeSession.sessionId,
           userId: currentUid,
           answer: finalAnswer,
         }),
       });
-      const { commitment = '' } = commitRes.ok ? await commitRes.json() : {};
+      if (!commitRes.ok) {
+        const errData = await commitRes.json().catch(() => ({}));
+        setFeedback(
+          errData?.error ||
+            (isAr ? 'تعذر قفل إجابتك عبر الخادم. أعد المحاولة.' : 'Could not secure your answer on the server. Please retry.')
+        );
+        return;
+      }
+      const { commitment = '' } = await commitRes.json();
 
-      await setDoc(
-        doc(db, 'rooms', roomId, 'game_sessions', activeSession.sessionId, 'private_answers', currentUid),
-        {
+      const sessionRef = doc(db, 'rooms', roomId, 'game_sessions', activeSession.sessionId);
+      const ansRef = doc(db, 'rooms', roomId, 'game_sessions', activeSession.sessionId, 'private_answers', currentUid);
+
+      // Transaction #1: Atomically lock immutable private answer and update submittedUids
+      const txResult = await runTransaction(db, async (tx) => {
+        const sSnap = await tx.get(sessionRef);
+        if (!sSnap.exists()) throw new Error(isAr ? 'الجولة غير موجودة.' : 'Session not found.');
+        const sData = sSnap.data() as GameSession;
+        if (sData.status !== 'active') {
+          return { nextSubmitted: sData.submittedUids, alreadyRevealed: true };
+        }
+        const existingAns = await tx.get(ansRef);
+        if (existingAns.exists() || sData.submittedUids.includes(currentUid)) {
+          return { nextSubmitted: sData.submittedUids, alreadyRevealed: false };
+        }
+
+        const nextSubmitted = Array.from(new Set([...sData.submittedUids, currentUid])).slice(0, 2);
+
+        tx.set(ansRef, {
           userId: currentUid,
           answer: finalAnswer,
           commitment: String(commitment).slice(0, 128),
           targetGuess: guessText.trim().slice(0, 400),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        }
-      );
-
-      const nextSubmitted = Array.from(new Set([...activeSession.submittedUids, currentUid])).slice(0, 2);
-
-      // If BOTH players submitted, securely fetch partner's answer (now allowed by Firestore rules!) and reveal simultaneously
-      if (nextSubmitted.length === 2 && partner) {
-        const partnerAnsSnap = await getDoc(
-          doc(db, 'rooms', roomId, 'game_sessions', activeSession.sessionId, 'private_answers', partner.uid)
-        );
-
-        const myPayload = { answer: finalAnswer, targetGuess: guessText.trim() };
-        const partnerPayload = partnerAnsSnap.exists()
-          ? (partnerAnsSnap.data() as PrivateAnswer)
-          : { answer: '', targetGuess: '' };
-
-        const p1Uid = activeSession.hostId;
-        const p2Uid = p1Uid === currentUid ? partner.uid : currentUid;
-        const p1Ans = p1Uid === currentUid ? myPayload : partnerPayload;
-        const p2Ans = p2Uid === currentUid ? myPayload : partnerPayload;
-
-        let evalResult = scoreRound({
-          gameType: activeSession.gameType,
-          p1Answer: p1Ans.answer,
-          p2Answer: p2Ans.answer,
-          p1Guess: p1Ans.targetGuess,
-          p2Guess: p2Ans.targetGuess,
         });
 
-        try {
-          const evalRes = await apiFetch('/api/games/evaluate', {
-            method: 'POST',
-            body: JSON.stringify({
-              gameType: activeSession.gameType,
-              p1Answer: p1Ans.answer,
-              p2Answer: p2Ans.answer,
-              p1Guess: p1Ans.targetGuess,
-              p2Guess: p2Ans.targetGuess,
-            }),
-          });
-          if (evalRes.ok) evalResult = await evalRes.json();
-        } catch {
-          // Use pure shared evaluation fallback
-        }
-
-        const winnerUid =
-          evalResult.p1Points > evalResult.p2Points
-            ? p1Uid
-            : evalResult.p2Points > evalResult.p1Points
-              ? p2Uid
-              : 'tie';
-
-        await updateDoc(doc(db, 'rooms', roomId, 'game_sessions', activeSession.sessionId), {
-          status: 'revealed',
+        tx.update(sessionRef, {
           submittedUids: nextSubmitted,
-          revealedP1Uid: p1Uid,
-          revealedP1Answer: p1Ans.answer.slice(0, 400),
-          revealedP2Uid: p2Uid,
-          revealedP2Answer: p2Ans.answer.slice(0, 400),
-          matchPercent: evalResult.matchPercent,
-          p1RoundPoints: evalResult.p1Points,
-          p2RoundPoints: evalResult.p2Points,
-          winnerUid,
           updatedAt: serverTimestamp(),
         });
 
-        // Record score history
-        const scoreId = makeId('sc');
-        await setDoc(doc(db, 'rooms', roomId, 'scores', scoreId), {
-          id: scoreId,
-          gameType: activeSession.gameType,
-          p1Uid,
-          p1Score: evalResult.p1Points,
-          p2Uid,
-          p2Score: evalResult.p2Points,
-          winnerUid,
-          matchPercent: evalResult.matchPercent,
-          summary: activeSession.promptText.slice(0, 280),
-          createdAt: serverTimestamp(),
+        return { nextSubmitted, alreadyRevealed: false };
+      });
+
+      if (txResult.alreadyRevealed) {
+        return;
+      }
+
+      // If BOTH players submitted, ask the backend to read real Firestore docs and evaluate authoritatively
+      if (txResult.nextSubmitted.length === 2) {
+        const evalRes = await apiFetch('/api/games/evaluate', {
+          method: 'POST',
+          body: JSON.stringify({
+            roomId,
+            sessionId: activeSession.sessionId,
+          }),
         });
 
-        // Update both members' points & wins
-        const p1Member = members.find((m) => m.uid === p1Uid);
-        const p2Member = members.find((m) => m.uid === p2Uid);
-        if (p1Member) {
-          const pts = p1Member.totalPoints + evalResult.p1Points;
-          await updateDoc(doc(db, 'rooms', roomId, 'members', p1Uid), {
-            totalPoints: pts,
-            wins: p1Member.wins + (winnerUid === p1Uid ? 1 : 0),
-            level: computeLevel(pts),
-            updatedAt: serverTimestamp(),
-          });
-        }
-        if (p2Member) {
-          const pts = p2Member.totalPoints + evalResult.p2Points;
-          await updateDoc(doc(db, 'rooms', roomId, 'members', p2Uid), {
-            totalPoints: pts,
-            wins: p2Member.wins + (winnerUid === p2Uid ? 1 : 0),
-            level: computeLevel(pts),
-            updatedAt: serverTimestamp(),
-          });
+        if (!evalRes.ok) {
+          const errData = await evalRes.json().catch(() => ({}));
+          setFeedback(
+            errData?.error ||
+              (isAr
+                ? 'تم قفل إجابتك بنجاح، لكن تعذر احتساب النتيجة من الخادم الآن. أعد فتح الجولة للمحاولة.'
+                : 'Your answer is locked securely, but server evaluation failed. Reopen the round to retry.')
+          );
+          return;
         }
 
-        // First game achievement
-        const achRef = doc(db, 'rooms', roomId, 'achievements', 'first_game');
-        const achSnap = await getDoc(achRef);
-        if (!achSnap.exists()) {
-          await setDoc(achRef, {
-            id: 'first_game',
-            key: 'first_game',
-            titleAr: 'أول لعبة معًا',
-            titleEn: 'First Game Together',
-            unlockedByUid: currentUid,
-            rewardPoints: 25,
+        const evalResult = (await evalRes.json()) as {
+          matchPercent: number;
+          p1Points: number;
+          p2Points: number;
+          winnerUid: string;
+          p1Uid: string;
+          p2Uid: string;
+          revealedP1Answer: string;
+          revealedP2Answer: string;
+        };
+
+        const scoreId = activeSession.sessionId;
+        const scoreRef = doc(db, 'rooms', roomId, 'scores', scoreId);
+        const p1MemberRef = doc(db, 'rooms', roomId, 'members', evalResult.p1Uid);
+        const p2MemberRef = doc(db, 'rooms', roomId, 'members', evalResult.p2Uid);
+
+        // Transaction #2: Reveal session, write deterministic score doc, and award member points once
+        const revealedNow = await runTransaction(db, async (tx) => {
+          const sSnap = await tx.get(sessionRef);
+          const scSnap = await tx.get(scoreRef);
+          if (!sSnap.exists()) return false;
+          const sData = sSnap.data() as GameSession;
+          if (sData.status !== 'active' || scSnap.exists()) return false;
+
+          const p1Snap = await tx.get(p1MemberRef);
+          const p2Snap = evalResult.p2Uid !== evalResult.p1Uid ? await tx.get(p2MemberRef) : null;
+
+          tx.update(sessionRef, {
+            status: 'revealed',
+            submittedUids: txResult.nextSubmitted,
+            revealedP1Uid: evalResult.p1Uid,
+            revealedP1Answer: String(evalResult.revealedP1Answer || '').slice(0, 400),
+            revealedP2Uid: evalResult.p2Uid,
+            revealedP2Answer: String(evalResult.revealedP2Answer || '').slice(0, 400),
+            matchPercent: evalResult.matchPercent,
+            p1RoundPoints: evalResult.p1Points,
+            p2RoundPoints: evalResult.p2Points,
+            winnerUid: evalResult.winnerUid,
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.set(scoreRef, {
+            id: scoreId,
+            gameType: sData.gameType,
+            p1Uid: evalResult.p1Uid,
+            p1Score: evalResult.p1Points,
+            p2Uid: evalResult.p2Uid,
+            p2Score: evalResult.p2Points,
+            winnerUid: evalResult.winnerUid,
+            matchPercent: evalResult.matchPercent,
+            summary: sData.promptText.slice(0, 280),
             createdAt: serverTimestamp(),
           });
-        }
 
-        onPointsAwarded(evalResult.p1Points + evalResult.p2Points);
-        fireHeartConfetti();
-        playSoftChime('win');
-      } else {
-        await updateDoc(doc(db, 'rooms', roomId, 'game_sessions', activeSession.sessionId), {
-          submittedUids: nextSubmitted,
-          updatedAt: serverTimestamp(),
+          if (p1Snap.exists()) {
+            const p1Data = p1Snap.data() as RoomMember;
+            const pts = p1Data.totalPoints + evalResult.p1Points;
+            tx.update(p1MemberRef, {
+              totalPoints: pts,
+              wins: p1Data.wins + (evalResult.winnerUid === evalResult.p1Uid ? 1 : 0),
+              level: computeLevel(pts),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          if (p2Snap && p2Snap.exists()) {
+            const p2Data = p2Snap.data() as RoomMember;
+            const pts = p2Data.totalPoints + evalResult.p2Points;
+            tx.update(p2MemberRef, {
+              totalPoints: pts,
+              wins: p2Data.wins + (evalResult.winnerUid === evalResult.p2Uid ? 1 : 0),
+              level: computeLevel(pts),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          return true;
         });
+
+        if (revealedNow) {
+          // First game achievement (best effort, idempotent)
+          const achRef = doc(db, 'rooms', roomId, 'achievements', 'first_game');
+          const achSnap = await getDoc(achRef).catch(() => null);
+          if (achSnap && !achSnap.exists()) {
+            await setDoc(achRef, {
+              id: 'first_game',
+              key: 'first_game',
+              titleAr: 'أول لعبة معًا',
+              titleEn: 'First Game Together',
+              unlockedByUid: currentUid,
+              rewardPoints: 25,
+              createdAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+
+          onPointsAwarded(evalResult.p1Points + evalResult.p2Points);
+          fireHeartConfetti();
+          playSoftChime('win');
+        }
+      } else {
         playSoftChime('send');
         setFeedback(
           isAr
@@ -470,7 +532,7 @@ export function GamesPanel({ lang, roomId, currentUid, members, onPointsAwarded 
         );
       }
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Error');
+      setFeedback(err instanceof Error ? err.message : isAr ? 'حدث خطأ.' : 'Error');
     } finally {
       setSubmitting(false);
     }

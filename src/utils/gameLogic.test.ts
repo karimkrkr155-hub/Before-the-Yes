@@ -75,9 +75,12 @@ test('scoreRound scores know_each_other and read_my_mind fairly', () => {
   assert.equal(keo.p2Points, 5);
 });
 
-test('sanitizeImageUrl rejects dangerous schemes', () => {
+test('sanitizeImageUrl rejects dangerous schemes and insecure external http', () => {
   assert.equal(sanitizeImageUrl('javascript:alert(1)'), '');
+  assert.equal(sanitizeImageUrl('vbscript:msgbox(1)'), '');
   assert.equal(sanitizeImageUrl('data:text/html,hi'), '');
+  assert.equal(sanitizeImageUrl('data:image/svg+xml,<svg onload=alert(1)>'), '');
+  assert.equal(sanitizeImageUrl('http://example.com/photo.jpg'), '');
   assert.equal(sanitizeImageUrl('https://example.com/photo.jpg'), 'https://example.com/photo.jpg');
   assert.equal(sanitizeImageUrl('/src/assets/images/test.jpg'), '/src/assets/images/test.jpg');
 });
@@ -110,13 +113,19 @@ test('formatAudioTime formats mm:ss cleanly', () => {
   assert.equal(formatAudioTime(-5), '0:00');
 });
 
-test('validateUploadFile checks image/audio MIME, extensions, and size limits', () => {
+test('validateUploadFile checks image/audio MIME, blocks SVG, and enforces size limits', () => {
   assert.deepEqual(validateUploadFile({ name: 'photo.jpg', type: 'image/jpeg', size: 500_000 }, 'image'), { ok: true });
+  assert.deepEqual(validateUploadFile({ name: 'PHOTO.WEBP', type: 'image/webp', size: 500_000 }, 'image'), { ok: true });
+  assert.deepEqual(validateUploadFile({ name: 'xss.svg', type: 'image/svg+xml', size: 1200 }, 'image'), { ok: false, reason: 'type' });
+  assert.deepEqual(validateUploadFile({ name: 'xss.svgz', type: '', size: 1200 }, 'image'), { ok: false, reason: 'type' });
+  assert.deepEqual(validateUploadFile({ name: 'fake.png', type: 'image/svg+xml', size: 1200 }, 'image'), { ok: false, reason: 'type' });
   assert.deepEqual(validateUploadFile({ name: 'doc.pdf', type: 'application/pdf', size: 500_000 }, 'image'), { ok: false, reason: 'type' });
+  assert.deepEqual(validateUploadFile({ name: 'empty.jpg', type: 'image/jpeg', size: 0 }, 'image'), { ok: false, reason: 'size' });
   assert.deepEqual(validateUploadFile({ name: 'huge.png', type: 'image/png', size: 12 * 1024 * 1024 }, 'image'), { ok: false, reason: 'size' });
 
   assert.deepEqual(validateUploadFile({ name: 'song.mp3', type: 'audio/mpeg', size: 4 * 1024 * 1024 }, 'audio'), { ok: true });
-  assert.deepEqual(validateUploadFile({ name: 'note.m4a', type: '', size: 2 * 1024 * 1024 }, 'audio'), { ok: true });
+  assert.deepEqual(validateUploadFile({ name: 'NOTE.M4A', type: '', size: 2 * 1024 * 1024 }, 'audio'), { ok: true });
+  assert.deepEqual(validateUploadFile({ name: 'script.js', type: 'text/javascript', size: 2000 }, 'audio'), { ok: false, reason: 'type' });
   assert.deepEqual(validateUploadFile({ name: 'video.mp4', type: 'video/mp4', size: 2 * 1024 * 1024 }, 'audio'), { ok: false, reason: 'type' });
   assert.deepEqual(validateUploadFile({ name: 'big.mp3', type: 'audio/mpeg', size: 25 * 1024 * 1024 }, 'audio'), { ok: false, reason: 'size' });
 });
@@ -125,4 +134,5 @@ test('sanitizeStorageFileName strips unsafe path characters', () => {
   assert.equal(sanitizeStorageFileName('../../my love song (1).mp3'), '.._.._my_love_song_1_.mp3');
   assert.equal(sanitizeStorageFileName(''), 'file');
 });
+
 

@@ -189,10 +189,10 @@ export function ProfileSettingsPanel({
         </div>
         <p>Firebase Project: <span className="font-mono-code text-white">{fbInfo.projectId}</span></p>
         <p>
-          Love AI (Gemini): {health ? (health.geminiConfigured ? (isAr ? 'جاهز ومفعل من الخادم' : 'Configured server-side') : (isAr ? 'بحاجة إلى GEMINI_API_KEY' : 'Needs GEMINI_API_KEY')) : '—'}
+          Love AI (Gemini): {health ? (health.geminiConfigured ? (isAr ? 'جاهز ومفعل من الخادم' : 'Configured server-side') : (isAr ? 'غير مفعّل بعد على الخادم' : 'Not configured on server yet')) : '—'}
         </p>
         <p>
-          Voice TURN Server: {health ? (health.turnConfigured ? (isAr ? 'مفعل' : 'Configured') : (isAr ? 'STUN افتراضي (أضف TURN_SERVER_URLS لشبكات الموبايل المقيدة)' : 'Default STUN (add TURN_SERVER_URLS for strict mobile NAT)')) : '—'}
+          Voice TURN Server: {health ? (health.turnConfigured ? (isAr ? 'مفعل' : 'Configured') : (isAr ? 'STUN افتراضي (يُنصح بإضافة خادم TURN لشبكات الموبايل المقيدة)' : 'Default STUN (relay server recommended for strict mobile networks)')) : '—'}
         </p>
       </div>
 

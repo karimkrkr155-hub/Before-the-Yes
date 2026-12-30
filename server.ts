@@ -10,29 +10,53 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
-const PORT = Number(process.env.PORT || 3000);
-const COMMITMENT_SECRET = process.env.COMMITMENT_SECRET || crypto.randomBytes(32).toString('hex');
 
-// Read public Firebase projectId strictly to verify incoming Firebase ID token audience/issuer
-let FIREBASE_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || '').trim();
-if (!FIREBASE_PROJECT_ID) {
-  try {
-    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
-      FIREBASE_PROJECT_ID = String(parsed.projectId || '').trim();
-    }
-  } catch {
-    FIREBASE_PROJECT_ID = '';
-  }
+const IS_PROD = process.env.NODE_ENV === 'production';
+const PORT = Number(process.env.PORT || 3000);
+
+// Stable HMAC secret for game answer commitments and server result proofs.
+// In production we refuse to silently fall back to an ephemeral secret that changes on restart.
+const ENV_COMMITMENT_SECRET = (process.env.COMMITMENT_SECRET || '').trim();
+const DEV_FALLBACK_SECRET = IS_PROD ? '' : crypto.randomBytes(32).toString('hex');
+if (!ENV_COMMITMENT_SECRET) {
+  console.warn(
+    IS_PROD
+      ? '[LOVE DUEL] COMMITMENT_SECRET is not set in production. /api/commitment will return 503 until configured.'
+      : '[LOVE DUEL] COMMITMENT_SECRET is not set; using an in-memory development secret for local preview only.'
+  );
+}
+function getCommitmentSecret(): string | null {
+  return ENV_COMMITMENT_SECRET || (IS_PROD ? null : DEV_FALLBACK_SECRET);
 }
 
+// Read public Firebase projectId & firestoreDatabaseId from config or env
+let FIREBASE_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || '').trim();
+let FIREBASE_DATABASE_ID = (process.env.FIREBASE_DATABASE_ID || '').trim();
+try {
+  const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+    if (!FIREBASE_PROJECT_ID) FIREBASE_PROJECT_ID = String(parsed.projectId || '').trim();
+    if (!FIREBASE_DATABASE_ID) FIREBASE_DATABASE_ID = String(parsed.firestoreDatabaseId || '').trim();
+  }
+} catch {
+  // Keep env values if config file unreadable
+}
+if (!FIREBASE_DATABASE_ID) FIREBASE_DATABASE_ID = '(default)';
+
 // Baseline HTTP security headers (iframe-compatible: intentionally omits X-Frame-Options)
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), microphone=(self)');
+  if (req.secure) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   next();
 });
 
@@ -67,6 +91,7 @@ function base64UrlToBuffer(input: string): Buffer {
 
 interface AuthedRequest extends Request {
   authUid?: string;
+  authToken?: string;
 }
 
 async function verifyFirebaseBearerToken(token: string): Promise<string | null> {
@@ -117,10 +142,95 @@ async function requireFirebaseAuth(req: AuthedRequest, res: Response, next: () =
     return;
   }
   req.authUid = uid;
+  req.authToken = token;
   next();
 }
 
+// Validation helpers
+const ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const ROOM_CODE_RE = /^[A-Z0-9]{6}$/;
+const ALLOWED_GAME_TYPES = new Set([
+  'know_each_other',
+  'read_my_mind',
+  'secret_choice',
+  'what_if',
+  'guess_emoji',
+  'draw_guess',
+  'memory_challenge',
+  'who_is_more',
+  'voice_guess',
+  'quick_challenge',
+]);
+
+function isValidId(val: unknown): val is string {
+  return typeof val === 'string' && ID_RE.test(val);
+}
+
+function isValidRoomCode(val: unknown): val is string {
+  return typeof val === 'string' && ROOM_CODE_RE.test(val);
+}
+
+// Firestore REST API helpers (zero-IAM: forwards caller's verified Firebase ID token so Firestore Security Rules apply)
+type FirestoreRawValue = {
+  stringValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
+  booleanValue?: boolean;
+  arrayValue?: { values?: FirestoreRawValue[] };
+};
+
+function decodeStringField(fields: Record<string, FirestoreRawValue> | undefined, key: string): string {
+  const v = fields?.[key];
+  return typeof v?.stringValue === 'string' ? v.stringValue : '';
+}
+
+function decodeStringListField(fields: Record<string, FirestoreRawValue> | undefined, key: string): string[] {
+  const vals = fields?.[key]?.arrayValue?.values;
+  if (!Array.isArray(vals)) return [];
+  return vals.map((item) => (typeof item?.stringValue === 'string' ? item.stringValue : '')).filter(Boolean);
+}
+
+async function fetchFirestoreDoc(
+  docPath: string,
+  bearerToken: string
+): Promise<{ ok: true; fields: Record<string, FirestoreRawValue> } | { ok: false; status: number }> {
+  if (!FIREBASE_PROJECT_ID) return { ok: false, status: 503 };
+  const safePath = docPath
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents/${safePath}`;
+  const resp = await fetch(url, {
+    headers: { Authorization: `Bearer ${bearerToken}` },
+  });
+  if (!resp.ok) return { ok: false, status: resp.status };
+  const data = (await resp.json()) as { fields?: Record<string, FirestoreRawValue> };
+  return { ok: true, fields: data.fields || {} };
+}
+
+async function verifyRoomMembership(
+  roomId: string,
+  uid: string,
+  bearerToken: string
+): Promise<{ ok: true; memberUids: string[] } | { ok: false; status: number; error: string }> {
+  const roomDoc = await fetchFirestoreDoc(`rooms/${roomId}`, bearerToken);
+  if (!roomDoc.ok) {
+    return {
+      ok: false,
+      status: roomDoc.status === 404 ? 404 : 403,
+      error: roomDoc.status === 404 ? 'Room not found.' : 'Not authorized for this room.',
+    };
+  }
+  const memberUids = decodeStringListField(roomDoc.fields, 'memberUids');
+  const status = decodeStringField(roomDoc.fields, 'status');
+  if (!memberUids.includes(uid) || status === 'closed') {
+    return { ok: false, status: 403, error: 'You are not an active member of this room.' };
+  }
+  return { ok: true, memberUids };
+}
+
 // Lightweight in-memory sliding-window rate limiter
+// Note: For multi-instance deployments, replace with a shared store (e.g., Redis) or edge rate limiting.
 const rateBuckets = new Map<string, number[]>();
 function createRateLimiter(bucketName: string, maxRequests: number, windowMs: number) {
   return (req: AuthedRequest, res: Response, next: () => void) => {
@@ -135,7 +245,6 @@ function createRateLimiter(bucketName: string, maxRequests: number, windowMs: nu
     }
     recent.push(now);
     rateBuckets.set(key, recent);
-    // Periodically prune stale buckets to keep memory bounded
     if (rateBuckets.size > 5000) {
       for (const [k, arr] of rateBuckets.entries()) {
         if (arr.every((ts) => now - ts >= windowMs)) rateBuckets.delete(k);
@@ -191,12 +300,45 @@ function computeSimilarity(a: string, b: string): number {
   return union === 0 ? 0 : Math.round((shared / union) * 100);
 }
 
-// Health & integration readiness
+function evaluateGameAnswers(params: {
+  gameType: string;
+  p1Answer: string;
+  p2Answer: string;
+  p1Guess: string;
+  p2Guess: string;
+  clueText: string;
+}): { matchPercent: number; p1Points: number; p2Points: number } {
+  const { gameType, p1Answer, p2Answer, p1Guess, p2Guess, clueText } = params;
+
+  if (gameType === 'know_each_other') {
+    const p1Right = computeSimilarity(p1Guess, p2Answer);
+    const p2Right = computeSimilarity(p2Guess, p1Answer);
+    const matchPercent = Math.round((p1Right + p2Right) / 2);
+    return {
+      matchPercent,
+      p1Points: p1Right >= 70 ? 25 : p1Right >= 40 ? 10 : 5,
+      p2Points: p2Right >= 70 ? 25 : p2Right >= 40 ? 10 : 5,
+    };
+  }
+  if (gameType === 'guess_emoji' || gameType === 'draw_guess' || gameType === 'voice_guess') {
+    const sim = computeSimilarity(p2Answer, clueText || p1Answer);
+    return sim >= 70
+      ? { matchPercent: sim, p1Points: 15, p2Points: 25 }
+      : { matchPercent: sim, p1Points: 5, p2Points: 10 };
+  }
+  const matchPercent = computeSimilarity(p1Answer, p2Answer);
+  if (matchPercent >= 80) return { matchPercent, p1Points: 25, p2Points: 25 };
+  if (matchPercent >= 50) return { matchPercent, p1Points: 15, p2Points: 15 };
+  return { matchPercent, p1Points: 10, p2Points: 10 };
+}
+
+// Health & integration readiness (booleans only — never exposes secret values)
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
     ok: true,
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
     turnConfigured: Boolean(process.env.TURN_SERVER_URLS),
+    commitmentConfigured: Boolean(ENV_COMMITMENT_SECRET),
   });
 });
 
@@ -211,72 +353,170 @@ app.get('/api/server-time', serverTimeLimiter, (_req: Request, res: Response) =>
   });
 });
 
-// Cryptographic commitment hash for secret answers (before reveal)
-app.post('/api/commitment', requireFirebaseAuth, gameLimiter, (req: AuthedRequest, res: Response) => {
-  const { sessionId, userId, answer } = req.body ?? {};
-  if (typeof sessionId !== 'string' || typeof userId !== 'string' || typeof answer !== 'string') {
-    res.status(400).json({ error: 'Invalid input' });
+// Cryptographic commitment hash for secret answers (room & session verified)
+app.post('/api/commitment', requireFirebaseAuth, gameLimiter, async (req: AuthedRequest, res: Response) => {
+  const secret = getCommitmentSecret();
+  if (!secret) {
+    res.status(503).json({ error: 'Server commitment key is not configured.' });
+    return;
+  }
+
+  const { roomId, sessionId, userId, answer } = req.body ?? {};
+  if (!isValidRoomCode(roomId) || !isValidId(sessionId) || typeof userId !== 'string' || typeof answer !== 'string') {
+    res.status(400).json({ error: 'Invalid input.' });
+    return;
+  }
+  if (answer.length === 0 || answer.length > 400) {
+    res.status(400).json({ error: 'Answer length must be between 1 and 400 characters.' });
     return;
   }
   if (userId !== req.authUid) {
     res.status(403).json({ error: 'User identity mismatch.' });
     return;
   }
-  const trimmed = answer.slice(0, 400);
-  const digest = crypto
-    .createHmac('sha256', COMMITMENT_SECRET)
-    .update(`${sessionId}:${req.authUid}:${normalizeAnswer(trimmed)}`)
-    .digest('hex');
-  res.json({ commitment: digest });
+
+  try {
+    const memberCheck = await verifyRoomMembership(roomId, req.authUid, req.authToken!);
+    if (!memberCheck.ok) {
+      res.status(memberCheck.status).json({ error: memberCheck.error });
+      return;
+    }
+
+    const sessionDoc = await fetchFirestoreDoc(`rooms/${roomId}/game_sessions/${sessionId}`, req.authToken!);
+    if (!sessionDoc.ok) {
+      res.status(404).json({ error: 'Game session not found.' });
+      return;
+    }
+    if (decodeStringField(sessionDoc.fields, 'status') !== 'active') {
+      res.status(409).json({ error: 'Game session is no longer active.' });
+      return;
+    }
+
+    const digest = crypto
+      .createHmac('sha256', secret)
+      .update(`${roomId}:${sessionId}:${req.authUid}:${normalizeAnswer(answer)}`)
+      .digest('hex');
+    res.json({ commitment: digest });
+  } catch {
+    res.status(502).json({ error: 'Could not verify room or game session.' });
+  }
 });
 
-// Server-side answer evaluation
-app.post('/api/games/evaluate', requireFirebaseAuth, gameLimiter, (req: AuthedRequest, res: Response) => {
-  const { gameType, p1Answer, p2Answer, p1Guess, p2Guess, clueText } = req.body ?? {};
-  if (typeof gameType !== 'string') {
-    res.status(400).json({ error: 'Missing gameType' });
+// Server-authoritative answer evaluation:
+// Ignores any answers supplied by the browser; fetches the real immutable answers from Firestore
+// strictly after both players have submitted.
+app.post('/api/games/evaluate', requireFirebaseAuth, gameLimiter, async (req: AuthedRequest, res: Response) => {
+  const { roomId, sessionId } = req.body ?? {};
+  if (!isValidRoomCode(roomId) || !isValidId(sessionId)) {
+    res.status(400).json({ error: 'Valid roomId and sessionId are required.' });
     return;
   }
 
-  let matchPercent = 0;
-  let p1Points = 0;
-  let p2Points = 0;
+  try {
+    const memberCheck = await verifyRoomMembership(roomId, req.authUid!, req.authToken!);
+    if (!memberCheck.ok) {
+      res.status(memberCheck.status).json({ error: memberCheck.error });
+      return;
+    }
 
-  if (gameType === 'know_each_other') {
-    const p1Right = computeSimilarity(String(p1Guess || ''), String(p2Answer || ''));
-    const p2Right = computeSimilarity(String(p2Guess || ''), String(p1Answer || ''));
-    matchPercent = Math.round((p1Right + p2Right) / 2);
-    p1Points = p1Right >= 70 ? 25 : p1Right >= 40 ? 10 : 5;
-    p2Points = p2Right >= 70 ? 25 : p2Right >= 40 ? 10 : 5;
-  } else if (gameType === 'guess_emoji' || gameType === 'draw_guess' || gameType === 'voice_guess') {
-    const sim = computeSimilarity(String(p2Answer || ''), String(clueText || p1Answer || ''));
-    matchPercent = sim;
-    if (sim >= 70) {
-      p1Points = 15;
-      p2Points = 25;
-    } else {
-      p1Points = 5;
-      p2Points = 10;
+    const sessionDoc = await fetchFirestoreDoc(`rooms/${roomId}/game_sessions/${sessionId}`, req.authToken!);
+    if (!sessionDoc.ok) {
+      res.status(404).json({ error: 'Game session not found.' });
+      return;
     }
-  } else {
-    matchPercent = computeSimilarity(String(p1Answer || ''), String(p2Answer || ''));
-    if (matchPercent >= 80) {
-      p1Points = 25;
-      p2Points = 25;
-    } else if (matchPercent >= 50) {
-      p1Points = 15;
-      p2Points = 15;
-    } else {
-      p1Points = 10;
-      p2Points = 10;
+
+    const gameType = decodeStringField(sessionDoc.fields, 'gameType');
+    if (!ALLOWED_GAME_TYPES.has(gameType)) {
+      res.status(400).json({ error: 'Unsupported game type.' });
+      return;
     }
+
+    const hostId = decodeStringField(sessionDoc.fields, 'hostId');
+    const submittedUids = decodeStringListField(sessionDoc.fields, 'submittedUids');
+    const uniqueSubmitted = Array.from(new Set(submittedUids));
+    if (uniqueSubmitted.length !== 2 || !uniqueSubmitted.includes(req.authUid!)) {
+      res.status(409).json({ error: 'Both players must submit their secret answers before reveal.' });
+      return;
+    }
+
+    const p1Uid = uniqueSubmitted.includes(hostId) ? hostId : uniqueSubmitted[0];
+    const p2Uid = uniqueSubmitted.find((u) => u !== p1Uid) || '';
+    if (!p2Uid || !memberCheck.memberUids.includes(p1Uid) || !memberCheck.memberUids.includes(p2Uid)) {
+      res.status(403).json({ error: 'Invalid session participants.' });
+      return;
+    }
+
+    const [p1AnsDoc, p2AnsDoc] = await Promise.all([
+      fetchFirestoreDoc(`rooms/${roomId}/game_sessions/${sessionId}/private_answers/${p1Uid}`, req.authToken!),
+      fetchFirestoreDoc(`rooms/${roomId}/game_sessions/${sessionId}/private_answers/${p2Uid}`, req.authToken!),
+    ]);
+
+    if (!p1AnsDoc.ok || !p2AnsDoc.ok) {
+      res.status(409).json({ error: 'Secret answers are not yet complete.' });
+      return;
+    }
+
+    const p1Answer = decodeStringField(p1AnsDoc.fields, 'answer').slice(0, 400);
+    const p1Guess = decodeStringField(p1AnsDoc.fields, 'targetGuess').slice(0, 400);
+    const p2Answer = decodeStringField(p2AnsDoc.fields, 'answer').slice(0, 400);
+    const p2Guess = decodeStringField(p2AnsDoc.fields, 'targetGuess').slice(0, 400);
+    const clueText = decodeStringField(sessionDoc.fields, 'clueText').slice(0, 300);
+
+    const { matchPercent, p1Points, p2Points } = evaluateGameAnswers({
+      gameType,
+      p1Answer,
+      p2Answer,
+      p1Guess,
+      p2Guess,
+      clueText,
+    });
+
+    const winnerUid =
+      p1Points > p2Points ? p1Uid : p2Points > p1Points ? p2Uid : 'tie';
+
+    const secret = getCommitmentSecret();
+    const resultProof = secret
+      ? crypto
+          .createHmac('sha256', secret)
+          .update(`${roomId}:${sessionId}:${p1Uid}:${p2Uid}:${matchPercent}:${p1Points}:${p2Points}:${winnerUid}`)
+          .digest('hex')
+      : '';
+
+    res.json({
+      matchPercent,
+      p1Points,
+      p2Points,
+      winnerUid,
+      p1Uid,
+      p2Uid,
+      revealedP1Answer: p1Answer,
+      revealedP2Answer: p2Answer,
+      resultProof,
+    });
+  } catch {
+    res.status(502).json({ error: 'Could not evaluate game round right now.' });
   }
-
-  res.json({ matchPercent, p1Points, p2Points });
 });
 
-// Ephemeral TURN / STUN credentials for WebRTC Voice Calls
-app.post('/api/turn-credentials', requireFirebaseAuth, turnLimiter, (_req: AuthedRequest, res: Response) => {
+// Ephemeral TURN / STUN credentials for WebRTC Voice Calls (room membership verified)
+app.post('/api/turn-credentials', requireFirebaseAuth, turnLimiter, async (req: AuthedRequest, res: Response) => {
+  const { roomId } = req.body ?? {};
+  if (!isValidRoomCode(roomId)) {
+    res.status(400).json({ error: 'Valid roomId is required.' });
+    return;
+  }
+
+  try {
+    const memberCheck = await verifyRoomMembership(roomId, req.authUid!, req.authToken!);
+    if (!memberCheck.ok) {
+      res.status(memberCheck.status).json({ error: memberCheck.error });
+      return;
+    }
+  } catch {
+    res.status(502).json({ error: 'Could not verify room membership.' });
+    return;
+  }
+
   const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
     { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
   ];
@@ -303,6 +543,7 @@ app.post('/api/turn-credentials', requireFirebaseAuth, turnLimiter, (_req: Authe
     }
   }
 
+  res.setHeader('Cache-Control', 'no-store');
   res.json({ iceServers, turnActive });
 });
 
@@ -324,27 +565,45 @@ const TASK_PROMPTS: Record<string, string> = {
 };
 
 app.post('/api/love-ai', requireFirebaseAuth, loveAiLimiter, async (req: AuthedRequest, res: Response) => {
-  const { message, history, style, taskType, language, consentedContext } = req.body ?? {};
+  const { message, history, style, taskType, language, consentedContext, roomId } = req.body ?? {};
   const userText = typeof message === 'string' ? message.trim().slice(0, 1500) : '';
   const chosenTask = typeof taskType === 'string' && TASK_PROMPTS[taskType] !== undefined ? taskType : 'chat';
+  const chosenLang = language === 'en' ? 'en' : 'ar';
+
+  if (roomId !== undefined) {
+    if (!isValidRoomCode(roomId)) {
+      res.status(400).json({ error: 'Invalid roomId.' });
+      return;
+    }
+    try {
+      const memberCheck = await verifyRoomMembership(roomId, req.authUid!, req.authToken!);
+      if (!memberCheck.ok) {
+        res.status(memberCheck.status).json({ error: memberCheck.error });
+        return;
+      }
+    } catch {
+      res.status(502).json({ error: 'Could not verify room membership.' });
+      return;
+    }
+  }
 
   if (!userText && chosenTask === 'chat') {
-    res.status(400).json({ error: 'Message is required' });
+    res.status(400).json({ error: 'Message is required.' });
     return;
   }
 
   const ai = getGeminiClient();
   if (!ai) {
     res.status(503).json({
-      error: language === 'en'
-        ? 'Love AI is not configured yet. Please check GEMINI_API_KEY in Settings > Secrets.'
-        : 'خدمة Love AI غير مفعلة حاليًا. يرجى التأكد من إضافة GEMINI_API_KEY في إعدادات الأسرار.',
+      error: chosenLang === 'en'
+        ? 'Love AI is not configured on the server yet.'
+        : 'خدمة Love AI غير مفعلة على الخادم حاليًا.',
     });
     return;
   }
 
   const chosenStyle = typeof style === 'string' && STYLE_INSTRUCTIONS[style] ? style : 'romantic';
-  const langLabel = language === 'en' ? 'English' : 'Arabic (warm modern Arabic / friendly tone)';
+  const langLabel = chosenLang === 'en' ? 'English' : 'Arabic (warm modern Arabic / friendly tone)';
 
   const systemInstruction = [
     `You are "Love AI", a private romantic companion inside the couples game LOVE DUEL.`,
@@ -393,7 +652,7 @@ app.post('/api/love-ai', requireFirebaseAuth, loveAiLimiter, async (req: AuthedR
     const reply = interaction.output_text?.trim() || '';
     if (!reply) {
       res.status(502).json({
-        error: language === 'en' ? 'Empty response from Love AI.' : 'لم يتم استلام رد من Love AI.',
+        error: chosenLang === 'en' ? 'Empty response from Love AI.' : 'لم يتم استلام رد من Love AI.',
       });
       return;
     }
@@ -403,11 +662,16 @@ app.post('/api/love-ai', requireFirebaseAuth, loveAiLimiter, async (req: AuthedR
     const messageText = err instanceof Error ? err.message : 'Love AI request failed';
     console.error('Love AI error:', messageText.slice(0, 200));
     res.status(500).json({
-      error: language === 'en'
+      error: chosenLang === 'en'
         ? 'Could not reach Love AI right now. Please try again.'
         : 'تعذر الاتصال بـ Love AI الآن. حاول مرة أخرى.',
     });
   }
+});
+
+// Return clean JSON 404 for unknown API paths instead of SPA HTML fallback
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Not found.' });
 });
 
 async function startServer() {
@@ -436,6 +700,6 @@ async function startServer() {
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start server:', err);
+  console.error('Failed to start server:', err instanceof Error ? err.message : 'Unknown error');
   process.exit(1);
 });

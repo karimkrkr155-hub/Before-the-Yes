@@ -82,6 +82,7 @@ export function LoveAiPanel({ lang, roomId, currentUid, privacyShareAiContext }:
       const res = await apiFetch('/api/love-ai', {
         method: 'POST',
         body: JSON.stringify({
+          roomId,
           message: userMsg,
           history: messages.slice(-6).map((m) => ({ role: m.role, content: m.content })),
           style,
